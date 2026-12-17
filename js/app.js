@@ -4,10 +4,11 @@ import { drawPlan, planSheet, fmt } from './plan2d.js';
 import { startScan, startTape, support, NAMES } from './ar.js';
 import { toFile } from './export.js';
 import { palette } from './icons.js';
+import { openHelp } from './help.js';
 const $ = s => document.querySelector(s), KEY = 'planscan.project';
 function h(tag, p = {}, ...ch) { const e = document.createElement(tag); for (const [k, v] of Object.entries(p)) { if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); } e.append(...ch.flat(9).filter(c => c !== null && c !== undefined && c !== false)); return e; }
 
-let P = M.newProject(), G, level = 'l0', sel = null, mode = 'select', tape = null, picks = null, want = null, undo = [], last = '', view = { k: 60, x: 0, y: 0 }, fitted = false, arState = 'checking';
+let P = M.newProject(), G, level = 'l0', sel = null, mode = 'select', tape = null, want = null, undo = [], last = '', view = { k: 60, x: 0, y: 0 }, fitted = false, arState = 'checking';
 try { const s = localStorage.getItem(KEY); if (s) P = M.load(JSON.parse(s)); } catch { /* unreadable or blocked storage: start empty */ }
 level = P.levels[0].id; last = JSON.stringify(P);
 
@@ -24,14 +25,14 @@ export function parse(s) { const m = /^\s*(\d+(?:[.,]\d*)?|[.,]\d+)\s*(mm|cm|m)?
 
 // ---------------------------------------------------------------- plan view
 const svg = $('#plan'); let raf = 0;
-function draw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; const i = P.levels.findIndex(l => l.id === level), below = [...P.levels].sort((a, b) => a.z - b.z), g = below[below.findIndex(l => l.id === level) - 1]; svg.innerHTML = `<g transform="translate(${view.x.toFixed(1)} ${view.y.toFixed(1)})">${drawPlan(G, { k: view.k, level, sel, mode, tape, picks, ghost: g?.id })}</g>`; chrome(i); }); }
+function draw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; const i = P.levels.findIndex(l => l.id === level), below = [...P.levels].sort((a, b) => a.z - b.z), g = below[below.findIndex(l => l.id === level) - 1]; svg.innerHTML = `<g transform="translate(${view.x.toFixed(1)} ${view.y.toFixed(1)})">${drawPlan(G, { k: view.k, level, sel, mode, tape, ghost: g?.id })}</g>`; chrome(i); }); }
 function fit() { const b = M.bbox(G, level), W = svg.clientWidth, H = svg.clientHeight; if (!b || !W) return; const e = P.ext, k = Math.min((W - 96) / (b[2] - b[0] + 2 * e), (H - 270) / (b[3] - b[1] + 2 * e), 160); view.k = Math.max(8, k); view.x = W / 2 + 10 - (b[0] + b[2]) / 2 * view.k; view.y = (H - 60) / 2 - (b[1] + b[3]) / 2 * view.k; fitted = true; }
 function chrome() {
   const empty = !P.rooms.length; $('#empty').hidden = !empty; $('#title').textContent = P.name; $('#undo').disabled = !undo.length; $('#tape').hidden = empty; $('#add').hidden = empty; $('#bar').classList.toggle('three', !empty); $('#tape').classList.toggle('on', mode === 'tape'); $('#fit').hidden = empty;
   const L = $('#levels'); L.hidden = P.levels.length < 2; L.replaceChildren(...[...P.levels].sort((a, b) => a.z - b.z).map(l => h('button', { className: l.id === level ? 'on' : '', onclick: () => { level = l.id; sel = null; fit(); draw(); sheet(); } }, l.name)));
-  const tip = mode === 'tape' ? (tape ? 'Now tap the other corner' : 'Tap a wall, or two corners of a room') : mode === 'corners' ? 'Drag a corner, or tap it to remove it' : mode === 'join' ? 'Tap the door on the other side of the wall' : mode === 'put' ? `Tap the place of the ${M.ITEMS[want]?.name.toLowerCase() || want}` : mode === 'pick' ? ['Tap a corner you can see from here', 'Tap a second one, as far as possible', 'Stand where you see A and B'][picks.length] : ''; $('#tip').hidden = !tip; $('#tip-text').textContent = tip; $('#tip-x').textContent = mode === 'pick' ? (picks.length === 2 ? 'Start' : 'Cancel') : 'Done'; $('#tip-x').classList.toggle('go', mode === 'pick' && picks.length === 2);
+  const tip = mode === 'tape' ? (tape ? 'Now tap the other corner' : 'Tap a wall, or two corners of a room') : mode === 'corners' ? 'Drag a corner, or tap it to remove it' : mode === 'join' ? 'Tap the door on the other side of the wall' : mode === 'put' ? `Tap the place of the ${M.ITEMS[want]?.name.toLowerCase() || want}` : ''; $('#tip').hidden = !tip; $('#tip-text').textContent = tip; $('#tip-x').textContent = mode === 'put' ? 'Cancel' : 'Done';
 }
-const setMode = m => { mode = m; tape = null; picks = m === 'pick' ? [] : null; if (m === 'tape' || m === 'pick' || m === 'put') sel = null; if (m !== 'pick' && m !== 'put') want = null; draw(); sheet(); };
+const setMode = m => { mode = m; tape = null; if (m === 'tape' || m === 'put') sel = null; if (m !== 'put') want = null; draw(); sheet(); };
 
 const ptr = new Map(); let g0 = null;
 const hit = e => { const t = e.target.closest?.('[data-hit]'); return t ? { t: t.dataset.hit, id: t.dataset.id, i: +t.dataset.i, oid: t.dataset.oid, iid: t.dataset.iid } : null; };
@@ -63,8 +64,6 @@ function tap(q, at) {
     if (!T) { const d = M.TYPES[t], id = M.newId('o'); commit(() => { r.openings.push({ id, type: t, i: w.i, s: w.s, w: Math.min(d.w, g.edges[w.i].L * 0.9) / g.s, h: d.h / g.s, sill: d.sill / g.s }); sel = { t: 'opening', id: r.id, oid: id }; }); return; }
     const on = near && T.on.includes('wall') ? 'wall' : T.on.find(k => k !== 'wall') || 'wall', e = g.edges[w.i]; addItem(r, t, on, on === 'wall' ? { i: w.i, s: w.s } : { c: g.map.from([x, y]), f: g.map.ang([-e.n[0], -e.n[1]]) }); return;
   }
-  if (mode === 'pick') { // prefer two corners of the same room: neighbours are only a wall apart
-    const c = near(at); if (!c.length) return; if (picks.length === 2) picks = []; if (!picks.length) picks = [{ ...c[0], all: c }]; else { let b = null; for (const u of picks[0].all) for (const v of c) if (u.id === v.id && u.i !== v.i && (!b || u.d + v.d < b.d)) b = { u, v, d: u.d + v.d }; const p = b ? [b.u, b.v] : [picks[0], c[0]]; if (M.dist(G.R[p[0].id].pts[p[0].i], G.R[p[1].id].pts[p[1].i]) < 1) { toast('Choose two corners at least 1 m apart.'); return; } picks = p; } draw(); return; }
   if (mode === 'tape') {
     if (q?.t === 'corner') { // corners of neighbouring rooms overlap on screen: keep all candidates, the second tap decides
       const c = near(at), was = tape; if (!was) { tape = { c }; if (sel) { sel = null; sheet(); } draw(); return; }
@@ -130,6 +129,7 @@ function drawer() {
   const all = [...P.rooms.flatMap(r => r.measures.map(m => ({ m, n: r.name, err: G.R[r.id].err }))), ...P.measures.filter(m => room(m.a[0]) && room(m.b[0])).map(m => ({ m, n: `${room(m.a[0]).name} to ${room(m.b[0]).name}`, err: G.R[m.a[0]].err }))], A = G.rooms.reduce((s, g) => s + g.area, 0), sec = (t, ...c) => h('section', {}, h('h3', {}, t), c), len = (label, v, f) => field(label, text(v.toFixed(2), s => { const x = parse(s); if (x !== null) commit(() => f(x)); drawer(); }, { inputMode: 'decimal' }));
   $('#menu .body').replaceChildren(...[
     sec('Project', field('Name', text(P.name, v => commit(() => { P.name = v.trim() || 'My house'; }))), h('p', { className: 'facts' }, `${P.rooms.length} room${P.rooms.length === 1 ? '' : 's'}, ${A.toFixed(1)} m² inside`), row(btn('Open a file', () => $('#file').click()), btn('Save the plan (JSON)', () => P.rooms.length ? down(`${slug()}.json`, JSON.stringify(toFile(P), null, 1), 'application/json') : toast('Nothing to save yet.'), 'pri')), h('p', { className: 'hint' }, 'One file for everything: walls, openings, rooms and elements in metres. PlanScan reopens it, Thermhouse opens it too.'), row(btn('New project', () => { open(M.newProject()); toast('New project. Undo brings the previous one back.'); }), btn('Example', () => { open(M.example()); menu(false); }))),
+    sec('How to scan', row(btn('Watch the short animations', () => { menu(false); help('corners'); }))),
     sec('Drawing', row(btn('Image (PNG)', () => png()), btn('Vector (SVG)', () => { const s = planSheet(G, level); s ? down(`${slug()}-plan.svg`, s.svg, 'image/svg+xml') : toast('This level is empty.'); })), h('p', { className: 'hint' }, 'The level on screen, to print or share.')),
     sec('Accuracy', all.length ? [h('p', { className: 'facts' }, `Scale correction: ${((G.S.all - 1) * 100).toFixed(1)}%`), h('ul', {}, all.map(({ m, n, err }) => { const e = err.find(q => q.m === m)?.e || 0; return h('li', {}, h('span', {}, n), h('b', {}, fmt(m.L)), h('small', { className: Math.abs(e) > 0.01 ? 'bad' : '' }, Math.abs(e) > 0.01 ? `plan off by ${fmt(Math.abs(e))}` : `${m.src === 'cam' ? `camera, ± ${fmt(m.sd)}` : 'tape'}, respected`)); }))] : h('p', { className: 'hint' }, 'No tape measure yet. Two long walls per scan, one in each direction, already remove most of the error.')),
     G.loops.length ? sec('Rooms in a loop', h('ul', {}, G.loops.map(({ l, e, n }) => h('li', {}, h('span', {}, `${room(l.a[0]).name} to ${room(l.b[0]).name}`), h('b', {}, fmt(e)), h('small', {}, `gap spread over ${n} rooms`))))) : null,
@@ -148,28 +148,23 @@ const WHY = { https: ['Open PlanScan from a web address', 'This page is a file o
 const why = k => { const [t, m] = WHY[k]; $('#why-t').textContent = t; $('#why-m').textContent = m; $('#why').showModal(); };
 async function scan() {
   arState = await support(); if (arState !== 'ok') return why(arState);
-  want = null; if (G.rooms.some(g => g.r.level === level)) { $('#start').showModal(); return; } begin(null);
-}
-// marks: two corners of the plan { id, i } used to find the phone's place in it, or null for a separate area
-async function begin(marks) {
-  const add = want; want = null;
-  const start = marks ? G.R[marks[0].id].r.level : level; mode = 'select'; picks = null; sel = null; sheet(); const before = last, k = () => G.S.fresh, lv = id => P.levels.find(l => l.id === id); let from = marks, latest = null;
+  const start = level; mode = 'select'; want = null; sel = null; sheet(); const before = last, k = () => G.S.fresh, lv = id => P.levels.find(l => l.id === id);
   const base = { level: start, z: lv(start).z, y0: null }, levelAt = y => { if (base.y0 === null) base.y0 = y; const z = base.z + y - base.y0; if (Math.abs(y - base.y0) < 0.6) return { l: lv(base.level) }; const l = P.levels.map(l => [Math.abs(l.z - z), l]).sort((a, b) => a[0] - b[0])[0]; return l[0] < 0.8 && l[1].id !== base.level ? { l: l[1] } : { z }; };
   const stored = pts => { const c = M.centroid(pts), q = k() / G.S.all; return pts.map(p => [p[0] - c[0] + c[0] * q, p[1] - c[1] + c[1] * q]); }; // session units to stored units
   const turn = (p, T) => { const q = M.rotate([p], T.rot)[0]; return [q[0] + T.off[0], q[1] + T.off[1]]; };
   try {
-    await startScan({ fmt, want: add,
-      targets(again) { if (again && latest) { const g = G.R[latest]; if (!g) return null; let b = [0, 0, 1]; g.pts.forEach((p, i) => g.pts.forEach((q, j) => { if (M.dist(p, q) > b[0]) b = [M.dist(p, q), i, j]; })); from = [{ id: latest, i: b[1] }, { id: latest, i: b[2] }]; base.level = g.r.level; base.z = lv(g.r.level).z; base.y0 = null; } if (!from) return null; return Object.assign(from.map(m => ({ p: G.R[m.id].pts[m.i].map(v => v / k()), name: G.R[m.id].r.name })), { h: G.R[from[0].id].h / k() }); },
-      map(i) { const g = G.R[from[i].id], l = g.r.level, b = M.bbox(G, l), z = Math.min(130 / (b[2] - b[0] + 0.6), 130 / (b[3] - b[1] + 0.6)), w = 150; return `<svg width="${w}" height="${w}" viewBox="0 0 ${w} ${w}"><g transform="translate(${w / 2 - (b[0] + b[2]) / 2 * z} ${w / 2 - (b[1] + b[3]) / 2 * z})">${G.rooms.filter(q => q.r.level === l).map(q => `<path d="M${q.pts.map(p => `${p[0] * z} ${p[1] * z}`).join('L')}Z" fill="${q === g ? '#e6f0ff' : '#fff'}" stroke="#1c2b33" stroke-width="2"/>`).join('')}${from.map((m, j) => { const p = G.R[m.id].pts[m.i]; return `<circle cx="${p[0] * z}" cy="${p[1] * z}" r="${j === i ? 10 : 6}" fill="${j === i ? '#0a6cff' : '#9fb0b8'}"/>${j === i ? `<text x="${p[0] * z}" y="${p[1] * z}" fill="#fff" font-size="13" font-weight="700" text-anchor="middle" dominant-baseline="central">${'AB'[j]}</text>` : ''}`; }).join('')}</g></svg>`; },
+    await startScan({ fmt,
       known(s, sc) { const at = sc.floorY === null ? null : levelAt(sc.floorY).l; return at ? G.rooms.filter(g => g.r.level === at.id).map(g => ({ id: g.r.id, name: g.r.name, h: g.h / k(), pts: g.pts.map(p => p.map(v => v / k())) })) : []; },
       onRoom(d, s) {
         if (!s.T) { const C = M.area(d.corners) < 0 ? [...d.corners].reverse() : d.corners, rot = -M.mainAngle(C), q = M.rotate(C, rot), B = M.bbox(G, level); s.T = { rot, off: B ? [B[2] / k() + 1.2 - Math.min(...q.map(p => p[0])), B[1] / k() - Math.min(...q.map(p => p[1]))] : [-q[0][0], -q[0][1]] }; }
         // A floor much higher or lower than the first one of this scan is another level
         const f = levelAt(d.floorY); let l = f.l, fresh = ''; if (!l) { l = { id: M.newId('l'), name: f.z > base.z ? `Level ${P.levels.length}` : 'Basement', z: Math.round(f.z * 100) / 100 }; P.levels.push(l); fresh = ` on a new level at ${fmt(f.z)}`; }
-        const n = P.rooms.filter(r => r.name === d.name || r.name.startsWith(d.name + ' ')).length, r = M.makeRoom(d.corners.map(p => turn(p, s.T)), { name: n ? `${d.name} ${n + 1}` : d.name, level: l.id, ses: s.id, placed: !!from, h: d.H, closure: d.closure, openings: d.openings, items: d.items.map(q => q.c ? { ...q, c: turn(q.c, s.T), f: q.f + s.T.rot } : q) });
-        M.setRaw(r, stored(r.raw)); r.scan = M.clone(r.raw); P.rooms.push(r); latest = r.id; const j = M.autoJoin(P, r); level = l.id; refresh(); store0(); const sk = G.R[r.id].sq.filter(v => !v).length; return `${r.name} saved${fresh}${j.length ? `, joined to ${j.join(' and ')}` : ''}${sk ? `. ${sk} wall${sk > 1 ? 's' : ''} not at a right angle` : ''}`;
+        const n = P.rooms.filter(r => r.name === d.name || r.name.startsWith(d.name + ' ')).length, r = M.makeRoom(d.corners.map(p => turn(p, s.T)), { name: n ? `${d.name} ${n + 1}` : d.name, level: l.id, ses: s.id, h: d.H, closure: d.closure, openings: d.openings, items: d.items.map(q => q.c ? { ...q, c: turn(q.c, s.T), f: q.f + s.T.rot } : q) });
+        M.setRaw(r, stored(r.raw)); r.scan = M.clone(r.raw); P.rooms.push(r); const j = M.autoJoin(P, r); level = l.id; refresh(); store0(); const sk = G.R[r.id].sq.filter(v => !v).length; return `${r.name} saved${fresh}${j.length ? `, joined to ${j.join(' and ')}` : ''}${sk ? `. ${sk} wall${sk > 1 ? 's' : ''} not at a right angle` : ''}`;
       },
-      onItems(id, d, s) { const g = G.R[id], r = g.r; for (const q of d.openings) r.openings.push({ ...q, w: q.w * k() / g.s, h: q.h * k() / g.s, sill: q.sill * k() / g.s }); for (const q of d.items) r.items.push(q.c ? { ...q, c: g.map.from(turn(q.c, s.T).map(v => v * k())), f: g.map.ang([Math.cos(q.f + s.T.rot), Math.sin(q.f + s.T.rot)]) } : q); M.autoJoin(P, r); latest = id; refresh(); store0(); },
+      onItems(id, d, s) { const g = G.R[id], r = g.r; for (const q of d.openings) r.openings.push({ ...q, w: q.w * k() / g.s, h: q.h * k() / g.s, sill: q.sill * k() / g.s }); for (const q of d.items) r.items.push(q.c ? { ...q, c: g.map.from(turn(q.c, s.T).map(v => v * k())), f: g.map.ang([Math.cos(q.f + s.T.rot), Math.sin(q.f + s.T.rot)]) } : q); M.autoJoin(P, r); refresh(); store0(); },
+      // A corner aimed at again: the others stay, and so do the doors and elements of the two walls
+      onCorner(id, i, p, s) { const g = G.R[id], r = g.r, n = g.pts.length, q = turn(p, s.T).map(v => v * k()), pts = g.pts.map((c, j) => j === i ? q : c), on = [...r.openings.map(o => [o, G.O[o.id].p]), ...r.items.filter(o => o.on === 'wall').map(o => [o, G.I[o.id].c])].filter(([o]) => o.i === i || o.i === (i + n - 1) % n); M.setRaw(r, M.toRaw(G, g, g.pts)); r.raw = M.toRaw(G, g, pts); r.scan = M.clone(r.raw); for (const [o, c] of on) { const e = M.edge(pts, o.i); o.s = Math.min(1, Math.max(0, ((c[0] - e.a[0]) * e.u[0] + (c[1] - e.a[1]) * e.u[1]) / e.L)); } refresh(); store0(); },
       onEnd(msg) { const now = JSON.stringify(P); if (now !== before) { undo.push(before); last = now; store(); } refresh(); requestAnimationFrame(() => { fit(); draw(); sheet(); if (P.rooms.length && now !== before && !G.S.n) toast('Now check two long walls: tap Measure. With a tape, or with the camera.', 6000); }); } });
   } catch (e) { failed(e); }
 }
@@ -177,10 +172,10 @@ const store0 = () => { try { localStorage.setItem(KEY, JSON.stringify(P)); } cat
 
 // ---------------------------------------------------------------- wiring
 $('#names').replaceChildren(...NAMES.map(n => h('option', { value: n })));
-$('#scan').onclick = scan; $('#undo').onclick = doUndo; $('#tape').onclick = () => setMode(mode === 'tape' ? 'select' : 'tape'); $('#fit').onclick = () => { fit(); draw(); }; $('#tip-x').onclick = () => { if (mode === 'pick' && picks.length === 2) begin(picks); else setMode('select'); }; $('#start-plan').onclick = () => { $('#start').close(); setMode('pick'); fit(); draw(); }; $('#start-new').onclick = () => { $('#start').close(); begin(null); }; $('#start-x').onclick = () => $('#start').close();
-const asked = () => { const n = (M.TYPES[want] || M.ITEMS[want]).name; $('#how-t').textContent = n; $('#how').showModal(); };
-$('#add').onclick = () => { $('#palette').showModal(); }; $('#pal').innerHTML = palette(); $('#pal').onclick = e => { const b = e.target.closest('button'); if (!b) return; want = b.dataset.v; $('#palette').close(); asked(); }; $('#palette-x').onclick = () => $('#palette').close();
-$('#how-scan').onclick = async () => { const w = want; $('#how').close(); arState = await support(); if (arState !== 'ok') return why(arState); want = w; setMode('pick'); want = w; fit(); draw(); }; $('#how-put').onclick = () => { $('#how').close(); setMode('put'); }; $('#how-x').onclick = () => { $('#how').close(); want = null; };
+$('#scan').onclick = scan; $('#undo').onclick = doUndo; $('#tape').onclick = () => setMode(mode === 'tape' ? 'select' : 'tape'); $('#fit').onclick = () => { fit(); draw(); }; $('#tip-x').onclick = () => { setMode('select'); };
+const help = k => openHelp(document.body, k); $('#watch').onclick = () => help('corners');
+$('#add').onclick = () => { $('#palette').showModal(); }; $('#pal').innerHTML = palette(); $('#pal').onclick = e => { const b = e.target.closest('button'); if (!b) return; want = b.dataset.v; $('#palette').close(); const w = want; mode = 'put'; setMode('put'); want = w; draw(); }; $('#palette-x').onclick = () => $('#palette').close();
+
  $('#cam-x').onclick = () => $('#cam').close(); $('#cam-ref').onchange = e => { $('#cam-own').hidden = e.target.value !== 'own'; }; $('#open-menu').onclick = () => menu(true); $('#close-menu').onclick = () => menu(false); $('#veil').onclick = () => menu(false); $('#try').onclick = () => open(M.example()); $('#why-x').onclick = () => $('#why').close(); $('#why-r').onclick = () => { $('#why').close(); menu(true); $('#menu section:last-child').scrollIntoView(); };
 addEventListener('keydown', e => { if (e.key === 'Escape') { menu(false); if (mode !== 'select') setMode('select'); } if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !/INPUT/.test(e.target.tagName)) { e.preventDefault(); doUndo(); } });
 new ResizeObserver(() => { if (!fitted || !sel) { fit(); draw(); } }).observe(svg);
