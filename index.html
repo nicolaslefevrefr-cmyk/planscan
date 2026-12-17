@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PlanScan</title>
+<meta name="description" content="Scan the inside of a house with a phone and get its floor plan.">
+<meta name="theme-color" content="#eef2f3">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<svg id="plan" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Floor plan"></svg>
+<header id="top">
+  <button id="open-menu" class="ic" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+  <h1 id="title"></h1>
+  <button id="undo" class="ic" aria-label="Undo" disabled><svg viewBox="0 0 24 24"><path d="M9 7 4.5 11.5 9 16M5 11.5h9a5 5 0 0 1 0 10h-2"/></svg></button>
+  <button id="install" class="ic" aria-label="Install the app" hidden><svg viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"/></svg></button>
+</header>
+<nav id="levels" hidden></nav>
+<div id="tip" hidden><span id="tip-text"></span><button id="tip-x">Done</button></div>
+<div id="empty" hidden>
+  <h2>Scan a room, get its plan</h2>
+  <p>Walk around the room and aim at each corner. Add the doors and windows, then go on to the next room.</p>
+  <button id="try">See an example plan</button>
+</div>
+<footer id="bar">
+  <button id="tape" class="sec" hidden><svg viewBox="0 0 24 24"><path d="M3 8h18v8H3zM7 8v4M11 8v3M15 8v4M19 8v3"/></svg>Measure</button>
+  <button id="scan"><svg viewBox="0 0 24 24"><path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4M12 9.5v5M9.5 12h5"/></svg>Scan a room</button>
+  <button id="fit" class="ic" aria-label="Show the whole plan" hidden><svg viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+</footer>
+<section id="sheet" hidden></section>
+<div id="veil" hidden></div>
+<aside id="menu" inert><header><h2>PlanScan</h2><button id="close-menu" class="x" aria-label="Close">×</button></header><div class="body"></div></aside>
+<dialog id="why"><h2 id="why-t"></h2><p id="why-m"></p><div class="row"><button id="why-r" class="b">Type a room size instead</button><button id="why-x" class="b pri">Close</button></div></dialog>
+<div id="toast" role="status" hidden></div>
+<input id="file" type="file" accept=".json,application/json" hidden>
+<datalist id="names"></datalist>
+<div id="ar">
+  <div id="ar-labels"></div>
+  <div id="ar-top"><div><p id="ar-tip"></p><p id="ar-sub"></p></div><button id="ar-exit">Exit</button></div>
+  <div id="ar-warn" hidden>Position lost. Slow down and aim at a lit, textured area</div>
+  <div id="ar-dot"><i></i></div><div id="ar-live" hidden></div>
+  <div id="ar-name" hidden></div>
+  <div id="ar-types" hidden><button data-type="door">Door</button><button data-type="window">Window</button><button data-type="passage">Passage</button></div>
+  <div id="ar-bar"><button id="ar-undo">Undo</button><button id="ar-go"></button><button id="ar-alt"></button></div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

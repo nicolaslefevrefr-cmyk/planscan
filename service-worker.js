@@ -1,0 +1,5 @@
+// Network first, so that a new version shows up at once; the cache serves when offline.
+const CACHE = 'planscan-2', FILES = ['./', 'index.html', 'css/style.css', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png', ...['main', 'app', 'model', 'scan', 'ar', 'plan2d', 'export'].map(f => `js/${f}.js`)];
+self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('planscan-') && n !== CACHE).map(n => caches.delete(n)))).then(() => self.clients.claim())));
+self.addEventListener('fetch', e => { if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return; e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(r => { if (r.ok) { const c = r.clone(); caches.open(CACHE).then(k => k.put(e.request, c)); } return r; }).catch(() => caches.match(e.request, { ignoreSearch: true }))); });
