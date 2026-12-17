@@ -9,16 +9,18 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const DEG = Math.PI / 180;
 
 export const TYPES = { door: { name: 'Door', w: 0.8, h: 2.04, sill: 0 }, window: { name: 'Window', w: 1.2, h: 1.2, sill: 0.9 }, passage: { name: 'Passage', w: 1, h: 2.1, sill: 0 } };
-// Things that matter for the thermal simulation. on: surface they are marked on. w: width, d: depth, h: height, z: underside above the floor. p: settings
+// Elements to place in a room: pure geometry, no physical settings. on: surfaces allowed, the usual one first.
+// w: width, d: depth, h: height, z: underside above the floor (gap under the ceiling when on the ceiling). Sizes may differ per surface. tall: its height is worth marking
 export const ITEMS = {
-  radiator: { name: 'Radiator', on: 'wall', w: 1, d: 0.1, h: 0.6, z: 0.12, p: { T: 55 }, c: '#d8431f' }, heater: { name: 'Electric heater', on: 'wall', w: 0.7, d: 0.1, h: 0.45, z: 0.15, p: { P: 1000 }, c: '#e8890c' },
-  ac: { name: 'Air conditioner', on: 'wall', w: 0.8, d: 0.2, h: 0.25, z: 2, p: { T: 14, v: 1.5 }, c: '#2f74c9' }, wvent: { name: 'Wall vent', on: 'wall', w: 0.35, d: 0.15, h: 0.2, z: 0.2, p: { T: 45, v: 1 }, c: '#b0451f' },
-  cvent: { name: 'Ceiling vent', on: 'ceil', w: 0.35, d: 0.35, h: 0.15, z: 0.05, p: { T: 45, v: 1.5 }, c: '#b0451f' }, cfan: { name: 'Ceiling fan', on: 'ceil', w: 1.2, d: 1.2, h: 0.2, z: 0.2, p: { v: 0.8 }, c: '#0b7a75' },
-  fan: { name: 'Fan', on: 'floor', w: 0.5, d: 0.2, h: 0.5, z: 0.8, p: { v: 1.5 }, c: '#0b7a75' }, stove: { name: 'Stove', on: 'floor', w: 0.5, d: 0.5, h: 1, z: 0, p: { P: 3000 }, c: '#d8431f' },
-  fridge: { name: 'Fridge', on: 'floor', w: 0.6, d: 0.6, h: 1.8, z: 0, p: { P: 80 }, c: '#7d6b58' }, furniture: { name: 'Furniture', on: 'floor', w: 1.6, d: 0.8, h: 0.5, z: 0, p: {}, c: '#7d6b58' },
-  stairs: { name: 'Stairs', on: 'floor', w: 0.9, d: 3, h: 2.5, z: 0, p: {}, c: '#55636b' }
+  radiator: { name: 'Radiator', on: ['wall', 'floor'], w: 1, d: 0.1, h: 0.6, z: 0.12, floor: { z: 0 }, tall: true, c: '#c4401f' }, vent: { name: 'Air flow', on: ['ceil', 'wall', 'floor'], w: 0.35, d: 0.35, h: 0.15, z: 0, wall: { d: 0.15, h: 0.2, z: 0.2 }, c: '#0b7a75' },
+  ac: { name: 'Air conditioner', on: ['wall', 'ceil'], w: 0.8, d: 0.2, h: 0.25, z: 2, ceil: { d: 0.8, z: 0 }, c: '#0b7a75' }, fan: { name: 'Fan', on: ['ceil', 'floor', 'wall'], w: 1.2, d: 1.2, h: 0.2, z: 0.2, floor: { w: 0.5, d: 0.2, h: 0.5, z: 0.8 }, wall: { w: 0.5, d: 0.2, h: 0.5, z: 1.6 }, c: '#0b7a75' },
+  heater: { name: 'Heater', on: ['wall', 'floor'], w: 0.7, d: 0.1, h: 0.45, z: 0.15, floor: { z: 0 }, tall: true, c: '#c4401f' }, stove: { name: 'Stove', on: ['floor'], w: 0.5, d: 0.5, h: 1, z: 0, tall: true, c: '#c4401f' },
+  appliance: { name: 'Appliance', on: ['floor', 'wall'], w: 0.6, d: 0.6, h: 0.9, z: 0, wall: { d: 0.35, h: 0.4, z: 1.5 }, tall: true, c: '#75634f' }, furniture: { name: 'Furniture', on: ['floor', 'wall'], w: 1.6, d: 0.8, h: 0.5, z: 0, wall: { d: 0.35, h: 0.7, z: 1.4 }, tall: true, c: '#75634f' },
+  stairs: { name: 'Stairs', on: ['floor'], w: 0.9, d: 3, h: 2.5, z: 0, c: '#55636b' }, other: { name: 'Other', on: ['floor', 'wall', 'ceil'], w: 0.5, d: 0.5, h: 0.5, z: 0, wall: { d: 0.2, z: 1 }, tall: true, c: '#55636b' }
 };
-export const newProject = () => ({ app: 'planscan', version: 2, name: 'My house', ext: 0.25, part: 0.1, quality: 'standard', levels: [{ id: 'l0', name: 'Ground floor', z: 0 }], rooms: [], links: [], measures: [] });
+export const SURFACES = { wall: 'Wall', ceil: 'Ceiling', floor: 'Floor' };
+export const usual = (type, on) => { const { w, d, h, z, [on]: o } = ITEMS[type]; return { w, d, h, z, ...o }; };
+export const newProject = () => ({ app: 'planscan', version: 3, name: 'My house', ext: 0.25, part: 0.1, levels: [{ id: 'l0', name: 'Ground floor', z: 0 }], rooms: [], links: [], measures: [] });
 
 export const area = P => { let s = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
 export const centroid = P => { const n = P.length; return [P.reduce((s, p) => s + p[0], 0) / n, P.reduce((s, p) => s + p[1], 0) / n]; };
@@ -123,11 +125,12 @@ export function layout(P) {
   }
   const L = Object.values(O); for (const o of L) for (const v of L) if (v.g !== o.g && v.g.r.level === o.g.r.level && dot(v.n, o.n) < -0.9 && dist(v.p, o.p) < 0.65 && !o.twin) o.twin = v;
   const order = new Map(L.map((o, i) => [o, i])); for (const o of L) o.hidden = !!o.twin && order.get(o.twin) < order.get(o);
-  // Equipment: centre c, front direction f, size
+  // Elements: centre c, front direction f, size
   const I = {}; for (const g of rooms) for (const q of g.r.items || []) { const T = ITEMS[q.type]; if (!T) continue; let o;
-    if (T.on === 'wall') { const e = g.edges[q.i]; if (!e) continue; const w = Math.min(q.w, e.L), c = clamp(q.s * e.L, w / 2, e.L - w / 2), b = q.d / 2 + 0.03; o = { c: [e.a[0] + e.u[0] * c - e.n[0] * b, e.a[1] + e.u[1] * c - e.n[1] * b], f: [-e.n[0], -e.n[1]], w, along: c }; }
-    else { const M = g.map.M, f = [M[0] * Math.cos(q.f) + M[1] * Math.sin(q.f), M[2] * Math.cos(q.f) + M[3] * Math.sin(q.f)], l = Math.hypot(...f) || 1; o = { c: g.map.to(q.c), f: [f[0] / l, f[1] / l], w: q.w }; }
-    I[q.id] = { ...o, q, g, T, d: q.d, h: q.h, z: T.on === 'ceil' ? Math.max(0, g.h - q.h - q.z) : q.z }; }
+    if (q.on === 'wall') { const e = g.edges[q.i]; if (!e) continue; const w = Math.min(q.w, e.L), c = clamp(q.s * e.L, w / 2, e.L - w / 2), b = q.d / 2; o = { c: [e.a[0] + e.u[0] * c - e.n[0] * b, e.a[1] + e.u[1] * c - e.n[1] * b], f: [-e.n[0], -e.n[1]], w, along: c }; }
+    else { const M = g.map.M, f = [M[0] * Math.cos(q.f) + M[1] * Math.sin(q.f), M[2] * Math.cos(q.f) + M[3] * Math.sin(q.f)], l = Math.hypot(...f) || 1; let v = [f[0] / l, f[1] / l]; for (const e of g.edges) for (const n of [e.u, e.n]) { const k = dot(v, n); if (Math.abs(k) > 0.9976) { v = [n[0] * Math.sign(k), n[1] * Math.sign(k)]; break; } } // parallel to a wall within 4 degrees
+      o = { c: g.map.to(q.c), f: v, w: q.w }; }
+    I[q.id] = { ...o, q, g, T, d: q.d, h: q.h, z: q.on === 'ceil' ? Math.max(0, g.h - q.h - q.z) : q.z }; }
   return { P, R, O, I, rooms, S, loops };
 }
 // Best affine map between the stored corners and the drawn ones, for what stands inside the room
@@ -148,7 +151,11 @@ export function autoJoin(P, room) {
   const G = layout(P), got = []; for (const q of room.openings) { if (q.type === 'window') continue; const o = G.O[q.id], v = o.twin; if (!v || v.q.type === 'window' || (v.g.r.ses !== room.ses && !room.placed) || P.links.some(l => l.a[1] === v.q.id || l.b[1] === v.q.id)) continue; const d = Math.abs(dot(sub(v.p, o.p), o.n)); P.links.push({ id: newId('j'), a: [v.g.r.id, v.q.id], b: [room.id, q.id], gap: clamp(d, 0.06, 0.5) }); got.push(v.g.r.name); }
   return got;
 }
-export function makeItem(type, o = {}) { const T = ITEMS[type]; return { id: newId('e'), type, w: T.w, d: T.d, h: T.h, z: T.z, p: { ...T.p }, ...o }; }
+export const makeItem = (type, on, o = {}) => ({ id: newId('e'), type, on, ...usual(type, on), ...o });
+// Nearest wall of a room to a point: index, position along it from 0 to 1
+export function nearestWall(g, p) { let b = null; g.edges.forEach((e, i) => { const d = segDist(p, e.a, e.b); if (!b || d < b.d) b = { i, d, s: clamp(dot(sub(p, e.a), e.u) / e.L, 0, 1) }; }); return b; }
+// Move an element to another surface, with the usual size there
+export function setSurface(G, q, on) { const o = G.I[q.id], g = o.g; Object.assign(q, usual(q.type, on), { on }); if (on === 'wall') { const { i, s } = nearestWall(g, o.c); delete q.c; delete q.f; Object.assign(q, { i, s }); } else if (!q.c) { q.c = g.map.from([o.c[0] + o.f[0] * 0.5, o.c[1] + o.f[1] * 0.5]); q.f = g.map.ang(o.f); delete q.i; delete q.s; } }
 export function removeRoom(P, id) { P.rooms = P.rooms.filter(r => r.id !== id); P.links = P.links.filter(l => l.a[0] !== id && l.b[0] !== id); P.measures = P.measures.filter(m => m.a[0] !== id && m.b[0] !== id); }
 export function removeOpening(P, room, id) { room.openings = room.openings.filter(o => o.id !== id); P.links = P.links.filter(l => l.a[1] !== id && l.b[1] !== id); }
 export function removeCorner(P, room, i) { // the two walls meeting there become one
@@ -162,10 +169,12 @@ export function splitEdge(P, room, i) {
   [...room.openings, ...room.items].forEach(o => { if (o.i > i) o.i++; else if (o.i === i) { if (o.s > 0.5) { o.i++; o.s = o.s * 2 - 1; } else o.s *= 2; } });
 }
 export function load(o) { // tolerant reader
-  if (o && (o.app === 'thermaison' || (o.domain && o.objects))) throw new Error('This is a Thermhouse file. Open it in Thermhouse; PlanScan opens its own projects.');
+  if (o?.planscan) o = o.planscan; // plan file: the editable project travels with it
+  if (o && (o.app === 'thermaison' || (o.domain && o.objects))) throw new Error('This file was saved by another tool and no longer holds the scan. Open the file saved by PlanScan.');
   if (!o || o.app !== 'planscan' || !Array.isArray(o.rooms)) throw new Error('This file is not a PlanScan project.');
-  const P = { ...newProject(), ...o, version: 2 }; if (!P.levels?.length) P.levels = newProject().levels; const ok = p => Array.isArray(p) && p.length >= 3 && p.every(q => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite));
-  P.rooms = P.rooms.filter(r => r && ok(r.raw)).map(r => ({ ...makeRoom(r.raw), ...r, scan: ok(r.scan) ? r.scan : clone(r.raw), measures: (r.measures || []).filter(m => m.L > 0), openings: (r.openings || []).filter(q => TYPES[q.type] && q.i < r.raw.length), items: (r.items || []).filter(q => ITEMS[q.type] && (ITEMS[q.type].on === 'wall' ? q.i < r.raw.length : Array.isArray(q.c))), ang: r.ang || [], level: P.levels.some(l => l.id === r.level) ? r.level : P.levels[0].id }));
+  const P = { ...newProject(), ...o, version: 3 }; delete P.quality; const OLD = { wvent: ['vent', 'wall'], cvent: ['vent', 'ceil'], cfan: ['fan', 'ceil'], fridge: ['appliance', 'floor'] };
+  const item = ({ p, ...q }) => { const t = OLD[q.type]; return { ...q, type: t ? t[0] : q.type, on: q.on || (t ? t[1] : q.c ? 'floor' : 'wall') }; }; if (!P.levels?.length) P.levels = newProject().levels; const ok = p => Array.isArray(p) && p.length >= 3 && p.every(q => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite));
+  P.rooms = P.rooms.filter(r => r && ok(r.raw)).map(r => ({ ...makeRoom(r.raw), ...r, scan: ok(r.scan) ? r.scan : clone(r.raw), measures: (r.measures || []).filter(m => m.L > 0), openings: (r.openings || []).filter(q => TYPES[q.type] && q.i < r.raw.length).map(({ glaz, seal, open, ...q }) => q), floorT: undefined, items: (r.items || []).filter(Boolean).map(item).filter(q => ITEMS[q.type] && (q.on === 'wall' ? q.i < r.raw.length : Array.isArray(q.c))), ang: r.ang || [], level: P.levels.some(l => l.id === r.level) ? r.level : P.levels[0].id }));
   P.links = (P.links || []).filter(l => l && l.a && l.b && l.gap >= 0); P.measures = (P.measures || []).filter(m => m && m.a && m.b && m.L > 0); return P;
 }
 // Example: a small flat as the scan would give it, with scale error and hand shake
@@ -176,6 +185,6 @@ export function example() {
   add('Kitchen', [[5.3, 0], [8.6, 0], [8.6, 2.6], [5.3, 2.6]], [['window', 0, 0.5, 1.2], ['passage', 3, 0.527, 1.2]]);
   add('Hall', [[5.3, 2.7], [8.6, 2.7], [8.6, 4.1], [5.3, 4.1]], [['door', 3, 0.527, 0.8], ['door', 2, 0.5, 0.8], ['door', 1, 0.5, 0.9]]);
   add('Bedroom', [[3.9, 4.2], [8.6, 4.2], [8.6, 7.6], [4.9, 7.6], [4.9, 6.8], [3.9, 6.8]], [['door', 0, 0.649, 0.8], ['window', 1, 0.5, 1.4]]);
-  a.measures.push({ id: newId('m'), a: 0, b: 1, L: 5.2 }); const it = (r, type, o) => r.items.push(makeItem(type, o));
-  it(a, 'radiator', { i: 3, s: 0.5 }); it(a, 'cvent', { c: [2.5 * K, 1 * K], f: Math.PI / 2 }); it(a, 'furniture', { c: [2.4 * K, 3.4 * K], f: -Math.PI / 2, w: 2, d: 0.9 }); it(P.rooms[1], 'fridge', { c: [8.2 * K, 2.2 * K], f: Math.PI }); it(P.rooms[3], 'radiator', { i: 1, s: 0.5 }); return P;
+  a.measures.push({ id: newId('m'), a: 0, b: 1, L: 5.2 }); const it = (r, type, on, o) => r.items.push(makeItem(type, on, o));
+  it(a, 'radiator', 'wall', { i: 3, s: 0.5 }); it(a, 'vent', 'ceil', { c: [2.5 * K, 1 * K], f: Math.PI / 2 }); it(a, 'furniture', 'floor', { c: [2.4 * K, 3.4 * K], f: -Math.PI / 2, w: 2, d: 0.9 }); it(P.rooms[1], 'appliance', 'floor', { c: [8.2 * K, 2.2 * K], f: Math.PI, h: 1.8 }); it(P.rooms[3], 'radiator', 'wall', { i: 1, s: 0.5 }); return P;
 }

@@ -1,4 +1,4 @@
-// Export of the plan as a wall graph, in the project format of Thermhouse (file marker: thermaison) (wall axes at mid-thickness, y upwards).
+// Plan file. Walls form a graph: axes at mid-thickness, y upwards.
 import { layout, dist } from './model.js';
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1], r3 = v => Math.round(v * 1000) / 1000;
 
@@ -23,40 +23,28 @@ export function wallGraph(G, level) {
   const seen = new Map(); for (const w of W) { const k = Math.min(w.a, w.b) + '_' + Math.max(w.a, w.b), o = seen.get(k); if (!o) seen.set(k, { ...w, n: 1 }); else { o.n++; o.t = Math.min(o.t, w.t); } }
   return { N, W: [...seen.values()] };
 }
-// Materials and seals of each level of insulation, with the names used by Thermhouse
-export const QUALITY = { high: { name: 'High performance', wall: 'goodwall', window: 'glass3', door: 'door', slab: 'slab', roof: 'roof', leak: 'good' }, standard: { name: 'Standard insulation', wall: 'framewall', window: 'glass2', door: 'door', slab: 'slab', roof: 'roof', leak: 'average' }, old: { name: 'Old house', wall: 'poorwall', window: 'glass1', door: 'dooroldw', slab: 'slabold', roof: 'roofpoor', leak: 'poor' }, bad: { name: 'No insulation, draughty', wall: 'studold', window: 'glass1m', door: 'dooroldw', slab: 'slabold', roof: 'roofold', leak: 'bad' } };
-export const GLAZING = { '': 'As the house', glass1m: 'Single, metal frame', glass1: 'Single', glass2: 'Double', glass3: 'Triple' }, SEALS = { '': 'As the house', none: 'Airtight', good: 'Good', average: 'Average', poor: 'Worn', bad: 'Very leaky' };
-const deg = a => Math.round(a * 1800 / Math.PI) / 10, SOLID = { kind: 'solid', shape: 'box', material: 'steel', thermal: 'free', T: 55, P: 1000, hMode: 'auto', hVal: 10, T0: null, faces: {} }, FAN = { kind: 'fan', shape: 'box', speed: 1.5, az: 90, el: 0, tempOn: false, T: 16, dpMax: 100 };
-const KIND = {
-  radiator: q => ({ ...SOLID, thermal: 'temp', T: q.p.T, hMode: 'custom', hVal: 10 }), heater: q => ({ ...SOLID, thermal: 'power', P: q.p.P, material: 'heater' }), stove: q => ({ ...SOLID, thermal: 'power', P: q.p.P, material: 'heater' }), fridge: q => ({ ...SOLID, thermal: 'power', P: q.p.P, material: 'furniture' }), furniture: () => ({ ...SOLID, material: 'furniture' }),
-  ac: q => ({ ...FAN, tempOn: true, T: q.p.T, speed: q.p.v, el: -20 }), wvent: q => ({ ...FAN, tempOn: true, T: q.p.T, speed: q.p.v }), cvent: q => ({ ...FAN, tempOn: true, T: q.p.T, speed: q.p.v, el: -90 }), cfan: q => ({ ...FAN, speed: q.p.v, el: -90 }), fan: q => ({ ...FAN, speed: q.p.v }),
-  stairs: (q, up) => ({ kind: 'stairs', shape: 'box', material: 'wood', steps: 14, open: false, link: up, detail: 'simple', hMode: 'auto', hVal: 10, faces: {} })
-};
-// Returns { file, notes }: the Thermhouse project, and what the person should know about it
-export function toThermhouse(P) {
-  const G = layout(P), Q = QUALITY[P.quality] || QUALITY.standard, notes = [], used = P.levels.filter(l => G.rooms.some(g => g.r.level === l.id)).sort((a, b) => a.z - b.z), z0 = used.length && used[0].z, objects = [], names = {}, name = n => { names[n] = (names[n] || 0) + 1; return `${n} ${names[n]}`; };
+const deg = a => Math.round(a * 1800 / Math.PI) / 10, KIND = { vent: 'fan', ac: 'fan', fan: 'fan', stairs: 'stairs' }, MAT = { radiator: 'steel', heater: 'heater', stove: 'heater', stairs: 'wood' };
+// The plan file: geometry only, in metres, for any tool. Described in FORMAT.md.
+// levels[].plan (nodes, walls, openings, rooms) and objects[] are also what Thermhouse reads, so it opens the file as it is.
+// planscan holds the editable scan, so that PlanScan reopens the same file.
+export function toFile(P) {
+  const G = layout(P), used = P.levels.filter(l => G.rooms.some(g => g.r.level === l.id)).sort((a, b) => a.z - b.z), z0 = used.length ? used[0].z : 0, objects = [], count = {}, nameOf = (n, own) => own || `${n} ${count[n] = (count[n] || 0) + 1}`, med = l => { const h = G.rooms.filter(g => g.r.level === l.id).map(g => g.h).sort((a, b) => a - b); return h[h.length >> 1]; };
   const levels = used.map((l, li) => {
-    const { N, W } = wallGraph(G, l.id), rooms = G.rooms.filter(g => g.r.level === l.id), hs = rooms.map(g => g.h).sort((a, b) => a - b), med = hs[hs.length >> 1] || 2.5, next = used[li + 1], cnt = {}, node = i => `n${li}_${i}`;
-    // Thermhouse takes the ceiling of a level from the altitude of the next one, less its floor
-    const below = used[li - 1], hb = below && G.rooms.filter(g => g.r.level === below.id).map(g => g.h).sort((a, b) => a - b), slab = below ? Math.min(0.6, Math.max(0.05, l.z - below.z - hb[hb.length >> 1])) : 0.2, slabUp = next ? Math.min(0.6, Math.max(0.05, next.z - l.z - med)) : 0, H = next ? Math.max(0.5, next.z - l.z - slabUp) : med;
-    if (hs.length && hs[hs.length - 1] - hs[0] > 0.15) notes.push(`${l.name}: ceilings from ${hs[0].toFixed(2)} to ${hs[hs.length - 1].toFixed(2)} m, all set to ${H.toFixed(2)} m.`);
-    const plan = { height: r3(H), wall: { t: P.ext, material: Q.wall }, partition: { t: P.part, material: 'plaster' }, slab: { on: true, t: r3(slab), material: li ? 'floor' : Q.slab, faces: {} }, roof: { on: true, t: 0.25, material: Q.roof, faces: {} }, nodes: N.map((p, i) => ({ id: node(i), x: p[0], y: r3(-p[1]) })), walls: W.map((w, i) => ({ id: `w${li}_${i}`, name: `Wall ${i + 1}`, a: node(w.a), b: node(w.b), t: r3(w.n > 1 ? w.t : P.ext), h: null, material: w.n > 1 ? 'plaster' : Q.wall, hMode: 'auto', hVal: 10, faces: {} })), openings: [],
-      rooms: rooms.map((g, i) => ({ id: `r${li}_${i}`, name: g.r.name, x: r3(g.label[0]), y: r3(-g.label[1]), floor: g.r.floorT ? { type: 'temp', T: g.r.floorT } : null, ceil: null, gain: 0 })), dims: [] };
-    const nearest = (c, u, max) => { let b = null; W.forEach((w, i) => { const a = N[w.a], e = N[w.b], L = dist(a, e), v0 = [(e[0] - a[0]) / L, (e[1] - a[1]) / L], v = [c[0] - a[0], c[1] - a[1]], s = dot(v, v0), d = v[0] * v0[1] - v[1] * v0[0]; if (Math.abs(dot(v0, u)) > 0.95 && s > 0 && s < L && Math.abs(d) < max && (!b || Math.abs(d) < Math.abs(b.d))) b = { i, s, d, L, w, u: v0, t: w.n > 1 ? w.t : P.ext, ext: w.n < 2 }; }); return b; };
+    const { N, W } = wallGraph(G, l.id), rooms = G.rooms.filter(g => g.r.level === l.id), next = used[li + 1], gap = (a, b) => Math.min(0.6, Math.max(0.05, b.z - a.z - med(a))), cnt = {}, node = i => `n${li}_${i}`, H = next ? Math.max(0.5, next.z - l.z - gap(l, next)) : med(l);
+    const plan = { height: r3(H), slab: { on: true, t: li ? r3(gap(used[li - 1], l)) : 0.2 }, nodes: N.map((p, i) => ({ id: node(i), x: p[0], y: r3(-p[1]) })), walls: W.map((w, i) => ({ id: `w${li}_${i}`, name: `Wall ${i + 1}`, a: node(w.a), b: node(w.b), t: r3(w.n > 1 ? w.t : P.ext), outside: w.n < 2, h: null, material: w.n > 1 ? 'plaster' : 'framewall', faces: {} })), openings: [],
+      rooms: rooms.map((g, i) => ({ id: `r${li}_${i}`, name: g.r.name, x: r3(g.label[0]), y: r3(-g.label[1]), height: r3(g.h), area: r3(g.area), outline: g.pts.map(p => [r3(p[0]), r3(-p[1])]), floor: null, ceil: null, gain: 0 })), dims: [] };
+    const nearest = (c, u, max) => { let b = null; W.forEach((w, i) => { const a = N[w.a], e = N[w.b], L = dist(a, e), v0 = [(e[0] - a[0]) / L, (e[1] - a[1]) / L], v = [c[0] - a[0], c[1] - a[1]], s = dot(v, v0), d = Math.abs(v[0] * v0[1] - v[1] * v0[0]); if (Math.abs(dot(v0, u)) > 0.95 && s > 0 && s < L && d < max && (!b || d < b.d)) b = { i, s, d, L, w, u: v0, t: w.n > 1 ? w.t : P.ext }; }); return b; };
     for (const o of Object.values(G.O)) if (o.g.r.level === l.id && !o.hidden) {
-      const b = nearest([o.p[0] + o.n[0] * o.t / 2, o.p[1] + o.n[1] * o.t / 2], o.u, 0.35); if (!b) { notes.push(`${o.g.r.name}: one ${o.q.type} could not be placed on a wall.`); continue; }
-      let type = o.q.type === 'passage' ? 'opening' : o.q.type; if (type === 'opening' && b.ext) { type = 'door'; notes.push(`${o.g.r.name}: the passage on an outside wall became a closed door, otherwise the house would stay open to the outdoors.`); }
-      const nm = { door: 'Door', window: 'Window', opening: 'Passage' }[type], w = Math.min(o.w, b.L - 0.1), seal = o.q.seal || (b.ext ? Q.leak : 'none'); cnt[nm] = (cnt[nm] || 0) + 1;
-      plan.openings.push({ id: `d${li}_${plan.openings.length}`, type, wall: `w${li}_${b.i}`, s: r3(Math.min(b.L - w / 2, Math.max(w / 2, b.s))), w: r3(w), h: r3(Math.min(o.h, H - o.sill - 0.02)), sill: r3(o.sill), material: type === 'window' ? o.q.glaz || Q.window : b.ext ? Q.door : 'door', open: !!o.q.open, flip: 0, faces: {}, name: `${nm} ${cnt[nm]}`, ...(type === 'opening' ? {} : { leak: { mode: seal, where: 'frame' } }) });
+      const b = nearest([o.p[0] + o.n[0] * o.t / 2, o.p[1] + o.n[1] * o.t / 2], o.u, 0.35); if (!b) continue; const type = o.q.type === 'passage' ? 'opening' : o.q.type, nm = { door: 'Door', window: 'Window', opening: 'Passage' }[type], w = Math.min(o.w, b.L - 0.1); cnt[nm] = (cnt[nm] || 0) + 1;
+      plan.openings.push({ id: `d${li}_${plan.openings.length}`, type, name: `${nm} ${cnt[nm]}`, wall: `w${li}_${b.i}`, s: r3(Math.min(b.L - w / 2, Math.max(w / 2, b.s))), w: r3(w), h: r3(Math.min(o.h, H - o.sill - 0.02)), sill: r3(o.sill), material: type === 'window' ? 'glass2' : 'door', open: false, flip: 0, faces: {} });
     }
     for (const o of Object.values(G.I)) if (o.g.r.level === l.id) {
-      let c = o.c; const on = o.T.on; if (on === 'wall') { const e = o.g.edges[o.q.i], b = nearest([c[0] + e.n[0] * (o.d / 2 + 0.03 + 0.05), c[1] + e.n[1] * (o.d / 2 + 0.03 + 0.05)], e.u, 0.45); if (b) { const a = N[b.w.a], k = -(b.t / 2 + o.d / 2 + (o.T.p.v ? 0.01 : 0.05)); c = [a[0] + b.u[0] * b.s + e.n[0] * k, a[1] + b.u[1] * b.s + e.n[1] * k]; } }
-      const h = Math.min(o.h, H - 0.05), z = on === 'ceil' ? Math.max(0, H - h - o.q.z) : Math.min(o.z, H - h), st = o.q.type === 'stairs'; if (st && !next) notes.push(`${o.g.r.name}: the stairs lead to no scanned level.`);
-      objects.push({ ...KIND[o.q.type](o.q, !!next), id: `e${li}_${objects.length}`, name: name(o.T.name), level: `l${li}`, pos: [r3(c[0]), r3(-c[1]), r3(z + h / 2)], rotZ: st ? deg(Math.atan2(-o.f[1], o.f[0])) : deg(Math.atan2(-o.f[0], -o.f[1])), axis: 'z', size: st ? [r3(o.d), r3(o.w), r3(h)] : [r3(o.w), r3(o.d), r3(h)] });
+      const on = o.q.on, st = o.q.type === 'stairs', kind = KIND[o.q.type] || 'solid'; let c = o.c; if (on === 'wall') { const e = o.g.edges[o.q.i], b = nearest([c[0] + e.n[0] * (o.d / 2 + 0.05), c[1] + e.n[1] * (o.d / 2 + 0.05)], e.u, 0.45); if (b) { const a = N[b.w.a], k = -(b.t / 2 + o.d / 2); c = [a[0] + b.u[0] * b.s + e.n[0] * k, a[1] + b.u[1] * b.s + e.n[1] * k]; } }
+      const h = Math.min(o.h, H - 0.02), z = on === 'ceil' ? Math.max(0, H - h - o.q.z) : Math.min(o.z, H - h), dir = on === 'ceil' ? [0, 0, -1] : on === 'floor' && kind === 'fan' && o.q.type === 'vent' ? [0, 0, 1] : [r3(o.f[0]), r3(-o.f[1]), 0];
+      objects.push({ id: `e${li}_${objects.length}`, name: nameOf(o.T.name, o.q.name), element: o.q.type, surface: on === 'ceil' ? 'ceiling' : on, level: `l${li}`, room: `r${li}_${rooms.indexOf(o.g)}`, pos: [r3(c[0]), r3(-c[1]), r3(z + h / 2)], size: st ? [r3(o.d), r3(o.w), r3(h)] : [r3(o.w), r3(o.d), r3(h)], rotZ: st ? deg(Math.atan2(-o.f[1], o.f[0])) : deg(Math.atan2(-o.f[0], -o.f[1])), direction: dir, kind, ...(kind === 'fan' ? { el: dir[2] * 90 } : { material: MAT[o.q.type] || 'furniture' }), ...(st ? { link: !!next } : {}) });
     }
-    if (next && !Object.values(G.I).some(o => o.q.type === 'stairs' && o.g.r.level === l.id)) notes.push(`No stairs from ${l.name} to ${next.name}: no air will pass between them.`);
-    return { id: `l${li}`, name: l.name, z: r3(l.z - z0), plan };
+    return { id: `l${li}`, name: l.name, z: r3(l.z - z0), height: r3(H), plan };
   });
-  const B = levels.flatMap(l => l.plan.nodes), sp = k => B.length ? Math.max(...B.map(n => n[k])) - Math.min(...B.map(n => n[k])) : 4;
-  return { file: { app: 'thermaison', version: 2, name: P.name, T0: 20, env: {}, domain: { mode: 'house', size: [r3(sp('x')), r3(sp('y')), 2.5] }, levels, level: levels[0]?.id, groups: [], objects, mesh: { level: 'medium' }, solver: {} }, notes };
+  const B = levels.flatMap(l => l.plan.nodes), sp = k => B.length ? Math.max(...B.map(n => n[k])) - Math.min(...B.map(n => n[k])) : 4, top = levels[levels.length - 1];
+  return { app: 'planscan', format: 3, units: 'm', axes: 'x to the right and y upwards on the plan, z up; angles in degrees, counterclockwise', name: P.name, domain: { mode: 'house', size: [r3(sp('x')), r3(sp('y')), r3(top ? top.z + top.height : 2.5)] }, levels, level: levels[0]?.id, groups: [], objects, planscan: P };
 }
