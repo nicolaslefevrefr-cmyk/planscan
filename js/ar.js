@@ -1,6 +1,6 @@
 // Augmented reality session: camera pose, aiming ray, drawing over the camera image, on-screen controls.
-import { Scan, median } from './scan.js';
-import { TYPES, dist, area, newId } from './model.js';
+import { Scan, Tape, median, rot2 } from './scan.js';
+import { TYPES, ITEMS, dist, area, newId, inside } from './model.js';
 const $ = s => document.querySelector(s);
 export const NAMES = ['Living room', 'Kitchen', 'Bedroom', 'Bathroom', 'Toilet', 'Hall', 'Office', 'Stairs', 'Garage', 'Room'];
 
@@ -9,87 +9,100 @@ export async function support() {
   if (!window.isSecureContext || !/^https?:$/.test(location.protocol)) return 'https'; if (!navigator.xr) return 'browser';
   try { return await navigator.xr.isSessionSupported('immersive-ar') ? 'ok' : 'device'; } catch { return 'blocked'; }
 }
-const YEL = [1, 0.77, 0, 1], WHITE = [1, 1, 1, 1], BLUE = [0.25, 0.65, 1, 1], RED = [1, 0.35, 0.25, 1], al = (c, a) => [c[0], c[1], c[2], a];
+const YEL = [1, 0.77, 0, 1], ORA = [1, 0.45, 0.15, 1], WHITE = [1, 1, 1, 1], BLUE = [0.25, 0.65, 1, 1], RED = [1, 0.35, 0.25, 1], al = (c, a) => [c[0], c[1], c[2], a];
 
-// onRoom(data) is called for each finished room and returns a short message
-export async function startScan({ onRoom, onEnd, fmt }) {
-  const root = $('#ar'), session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'dom-overlay'], domOverlay: { root } });
-  document.body.classList.add('in-ar');
+// Open the session and run the frame loop. view(f) receives the pose, the ray through the centre of the screen and the painter.
+async function open(root, onFrame, onEnd) {
+  const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'dom-overlay'], domOverlay: { root } }); document.body.classList.add('in-ar');
   const cv = document.createElement('canvas'), gl = cv.getContext('webgl', { xrCompatible: true, alpha: true, antialias: true }); try { await gl.makeXRCompatible?.(); } catch { /* created compatible: the layer below reports a real problem */ }
-  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
-  const ref = await session.requestReferenceSpace('local'), viewer = await session.requestReferenceSpace('viewer'); let hits = null; try { hits = await session.requestHitTestSource({ space: viewer }); } catch { /* handled by the hint below */ }
-  const draw = painter(gl), ses = { id: newId('s'), rot: null, done: [] };
-  let scan = new Scan(), rays = [], aim = null, lost = 0, started = performance.now(), note = null, naming = false, over = false, vp = null;
-
-  // ---- controls
-  const ui = { tip: $('#ar-tip'), sub: $('#ar-sub'), go: $('#ar-go'), undo: $('#ar-undo'), alt: $('#ar-alt'), types: $('#ar-types'), live: $('#ar-live'), warn: $('#ar-warn'), name: $('#ar-name'), labels: $('#ar-labels'), dot: $('#ar-dot') };
-  const say = (t, ms = 2600) => { note = { t, until: performance.now() + ms }; }, buzz = p => { try { navigator.vibrate?.(p); } catch { /* optional */ } };
-  // The hand moves when it presses: aim with the poses recorded just before
-  function steady() {
-    const now = performance.now(), R = rays.filter(r => now - r.t > 60 && now - r.t < 420), use = R.length > 3 ? R : rays.slice(-3); if (!use.length) return null;
-    const m = k => [0, 1, 2].map(i => median(use.map(r => r[k][i]))), spread = Math.max(...[0, 1, 2].map(i => Math.max(...use.map(r => r.d[i])) - Math.min(...use.map(r => r.d[i])))); return { o: m('o'), d: m('d'), spread };
-  }
-  const on = {
-    go() { if (naming) return; const r = steady(); if (!r || lost) return buzz(60); if (scan.step !== 'floor' && r.spread > 0.06) { buzz([30, 40, 30]); return say('Hold still a moment before pressing'); }
-      const a = scan.aim(r.o, r.d), k = scan.capture(a); if (!k) { buzz([30, 40, 30]); return say(scan.step === 'floor' ? 'Keep sweeping the floor' : scan.step === 'height' ? 'Aim straight above the corner you just marked' : scan.step === 'openings' ? (scan.pending ? 'Aim at the opposite corner of the same opening' : 'Aim at a wall of this room') : 'Aim at a corner, on the floor or the ceiling'); }
-      buzz(k === 'closed' ? [40, 60, 40] : 25); if (k === 'closed') say(`Room closed, gap of ${fmt(scan.closure)} ${scan.closure > 0.12 ? 'is large: consider Undo' : 'spread over the corners'}`, 4200); if (k === 'height') say(`Ceiling at ${fmt(scan.H)}`); },
-    undo() { if (naming) { naming = false; return; } scan.undo(); buzz(15); },
-    alt() { if (naming) return; if (scan.step === 'height') scan.skipHeight(); else if (scan.step === 'corners' && scan.corners.length >= 3) { scan.close(null); buzz(25); } else if (scan.step === 'openings') { scan.pending = null; naming = true; } }
-  };
-  const save = name => {
-    const C = scan.corners; if (C.length < 3 || Math.abs(area(C)) < 0.3) return null; const r = { name, corners: C, H: scan.H ?? 2.5, openings: scan.openings, closure: scan.closure, floorY: scan.floorY }; const msg = onRoom(r, ses); ses.done.push({ corners: C.map(p => [p[0] + scan.off[0], p[1] + scan.off[1]]), y: scan.floorY }); return msg;
-  };
-  const pick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.name) { const msg = save(b.dataset.name); scan = new Scan(null, scan.H); naming = false; started = performance.now(); buzz([30, 50, 30]); say(msg || 'Room saved', 4200); } };
-  const type = e => { const b = e.target.closest('button'); if (b) { scan.type = b.dataset.type; } };
-  const press = f => e => { e.preventDefault(); f(); }, L = [[ui.go, 'pointerdown', press(on.go)], [ui.undo, 'click', press(on.undo)], [ui.alt, 'click', press(on.alt)], [ui.types, 'click', type], [ui.name, 'click', pick], [$('#ar-exit'), 'click', () => session.end()]]; L.forEach(([el, ev, f]) => el.addEventListener(ev, f));
-  ui.name.innerHTML = `<p>Which room is it?</p><div>${NAMES.map(n => `<button data-name="${n}">${n}</button>`).join('')}</div>`;
-
-  ref.addEventListener?.('reset', () => { const kept = ses.done.length; scan = new Scan(null, scan.H); ses.id = newId('s'); ses.rot = null; ses.done = []; naming = false; say(`Position lost${kept ? ', saved rooms are safe' : ''}. Start this room again`, 6000); });
-  session.addEventListener('end', () => {
-    over = true; let msg = null; if (!naming && scan.step === 'corners' && scan.corners.length >= 3) scan.close(null); if (scan.step === 'openings') msg = save('Room');
-    L.forEach(([el, ev, f]) => el.removeEventListener(ev, f)); document.body.classList.remove('in-ar'); ui.labels.textContent = ''; gl.getExtension('WEBGL_lose_context')?.loseContext(); onEnd(msg, ses.done.length);
-  });
-
-  // ---- frame loop
-  const text = (el, t) => { if (el.textContent !== t) el.textContent = t; }, show = (el, v) => { if (el.hidden === v) el.hidden = !v; };
-  function frame(time, f) {
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) }); const ref = await session.requestReferenceSpace('local'), viewer = await session.requestReferenceSpace('viewer'); let hits = null, over = false; try { hits = await session.requestHitTestSource({ space: viewer }); } catch { /* the hint on screen covers it */ }
+  const D = painter(gl), S = { session, rays: [], lost: 0, reset: null, vp: null }; ref.addEventListener?.('reset', () => { S.rays = []; S.reset?.(); });
+  session.addEventListener('end', () => { over = true; document.body.classList.remove('in-ar'); $('#ar-labels').textContent = ''; gl.getExtension('WEBGL_lose_context')?.loseContext(); onEnd(); });
+  session.requestAnimationFrame(function frame(time, f) {
     if (over) return; session.requestAnimationFrame(frame); const layer = session.renderState.baseLayer, pose = f.getViewerPose(ref), now = performance.now(); gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    if (!pose || pose.emulatedPosition) { lost ||= now; rays = []; aim = null; hud(now); return; } lost = 0;
-    const v = pose.views[0], P = v.projectionMatrix, T = v.transform.matrix, q = layer.getViewport(v); vp = mul(P, v.transform.inverse.matrix);
+    if (!pose || pose.emulatedPosition) { S.lost ||= now; S.rays = []; onFrame(null, now); return; } S.lost = 0;
+    const v = pose.views[0], P = v.projectionMatrix, T = v.transform.matrix, q = layer.getViewport(v); S.vp = mul(P, v.transform.inverse.matrix);
     // Ray through the exact centre of the screen, whatever the lens offset
-    const lx = P[8] / P[0], ly = P[9] / P[5], k = [0, 1, 2].map(i => T[i] * lx + T[4 + i] * ly - T[8 + i]), kl = Math.hypot(...k), o = [T[12], T[13], T[14]], d = k.map(x => x / kl); rays.push({ t: now, o, d }); while (rays.length && now - rays[0].t > 600) rays.shift();
-    if (hits && scan.step === 'floor') for (const h of f.getHitTestResults(hits).slice(0, 1)) { const m = h.getPose(ref)?.transform.matrix; if (m && m[5] > 0.96) scan.floorHit(m[13], o[1]); }
-    aim = naming ? null : scan.aim(o, d); gl.viewport(q.x, q.y, q.width, q.height); paint(o); hud(now);
+    const lx = P[8] / P[0], ly = P[9] / P[5], k = [0, 1, 2].map(i => T[i] * lx + T[4 + i] * ly - T[8 + i]), kl = Math.hypot(...k), o = [T[12], T[13], T[14]], d = k.map(x => x / kl); S.rays.push({ t: now, o, d }); while (S.rays.length && now - S.rays[0].t > 600) S.rays.shift();
+    let floor = null; if (hits) for (const h of f.getHitTestResults(hits).slice(0, 1)) { const m = h.getPose(ref)?.transform.matrix; if (m && m[5] > 0.96) floor = m[13]; }
+    gl.viewport(q.x, q.y, q.width, q.height); D.begin(); onFrame({ o, d, floor, D }, now); D.end(S.vp);
+  });
+  // The hand moves when it presses: aim with the poses recorded just before
+  S.steady = () => { const now = performance.now(), R = S.rays.filter(r => now - r.t > 60 && now - r.t < 420), use = R.length > 3 ? R : S.rays.slice(-3); if (!use.length) return null; const m = k => [0, 1, 2].map(i => median(use.map(r => r[k][i]))), d = m('d'), l = Math.hypot(...d); return { o: m('o'), d: d.map(v => v / l), spread: Math.max(...[0, 1, 2].map(i => Math.max(...use.map(r => r.d[i])) - Math.min(...use.map(r => r.d[i])))) }; };
+  S.label = tags => { const box = $('#ar-labels'), vp = S.vp, W = innerWidth, H = innerHeight; while (box.children.length < tags.length) box.append(document.createElement('span')); [...box.children].forEach((el, i) => { const g = tags[i]; if (!g) { show(el, false); return; } const p = g.p, w = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15], x = (vp[0] * p[0] + vp[4] * p[1] + vp[8] * p[2] + vp[12]) / w, y = (vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13]) / w, ok = w > 0 && Math.abs(x) < 0.95 && Math.abs(y) < 0.9; show(el, ok); if (ok) { text(el, g.t); el.className = g.hot ? 'hot' : ''; el.style.transform = `translate(${(x + 1) / 2 * W}px,${(1 - y) / 2 * H}px) translate(-50%,-50%)`; } }); };
+  return S;
+}
+const text = (el, t) => { if (el.textContent !== t) el.textContent = t; }, show = (el, v) => { if (el.hidden === v) el.hidden = !v; }, buzz = p => { try { navigator.vibrate?.(p); } catch { /* optional */ } };
+const els = () => Object.fromEntries(['tip', 'sub', 'go', 'undo', 'alt', 'types', 'how', 'live', 'warn', 'name', 'map', 'dot'].map(k => [k, $(`#ar-${k}`)])), press = f => e => { e.preventDefault(); f(); };
+function listen(L) { L.forEach(([el, ev, f]) => el.addEventListener(ev, f)); return () => L.forEach(([el, ev, f]) => el.removeEventListener(ev, f)); }
+const paintState = (ui, o) => { text(ui.tip, o.tip); text(ui.sub, o.told || o.sub || ''); ui.sub.classList.toggle('told', !!o.told); text(ui.go, o.go || ''); text(ui.alt, o.alt || ''); show(ui.alt, !!o.alt); show(ui.go, !!o.go); show(ui.undo, !!o.undo); show(ui.types, !!o.types); show(ui.how, !!o.how); show(ui.name, !!o.name); show(ui.map, !!o.map); text(ui.live, o.live || ''); show(ui.live, !!o.live); show(ui.dot, !o.name); show(ui.warn, !!o.lost); const c = o.state; if (ui.dot.className !== c) ui.dot.className = c; ui.go.classList.toggle('ready', c !== 'off' && !o.no); };
+
+// app: { fmt, known(T) -> rooms of the plan, onRoom(data, ses) -> message, onItems(id, data, ses), targets() -> two corners or null, map(i) -> svg, onEnd(message, count) }
+export async function startScan(app) {
+  const { fmt } = app, ui = els(), ses = { id: newId('s'), T: null, count: 0 }; let targets = app.targets?.() || null, scan = new Scan({ targets, lastH: targets?.h ?? null }), aim = null, note = null, naming = false, started = performance.now(), known = [], S = null, mapAt = -1;
+  const say = (t, ms = 2800) => { note = { t, until: performance.now() + ms }; }, refresh = () => { known = ses.T ? app.known(ses, scan) : []; };
+  const toAr = p => { const q = [p[0] - ses.T.off[0], p[1] - ses.T.off[1]]; return rot2(q, -ses.T.rot); };
+  const data = name => ({ name, corners: scan.corners, H: scan.H ?? 2.5, openings: scan.openings, items: scan.items, closure: scan.closure, floorY: scan.floorY, off: scan.off });
+  const save = name => { if (scan.into) { const k = scan.openings.length + scan.items.length; if (k) { app.onItems(scan.into, data(), ses); ses.count++; } return k ? `${k} element${k > 1 ? 's' : ''} added` : null; } const C = scan.corners; if (C.length < 3 || Math.abs(area(C)) < 0.3) return null; ses.count++; return app.onRoom(data(name), ses); };
+  const next = msg => { const H = scan.H, y = scan.into ? scan.floorY : null; scan = new Scan({ floorY: y, lastH: H, T: ses.T }); if (y !== null) scan.step = 'corners'; naming = false; started = performance.now(); refresh(); buzz([30, 50, 30]); say(msg || 'Saved', 4500); };
+  const MSG = { parallel: 'This wall is parallel to the last one. Mark the corner between them instead', mismatch: 'These two corners are not the right distance apart. Aim at both again' };
+  const go = () => {
+    if (naming) return; const r = S.steady(); if (!r || S.lost) return buzz(60); if (scan.step !== 'floor' && r.spread > 0.06) { buzz([30, 40, 30]); return say('Hold still a moment before pressing'); }
+    const a = scan.aim(r.o, r.d), k = scan.capture(a), n = [30, 40, 30]; if (!k) { buzz(n); return say({ floor: 'Keep sweeping the floor', height: 'Aim straight above the corner you just marked', locate: 'Aim at the corner shown on the plan', corners: 'Aim at the foot of a wall, or at its top', openings: scan.pending ? 'Aim at the opposite corner' : { wall: 'Aim at a wall of this room', floor: 'Aim at the floor of this room', ceil: 'Aim at the ceiling of this room' }[scan.def.on] }[scan.step]); }
+    if (MSG[k]) { buzz(n); return say(MSG[k], 5000); } buzz(k === 'closed' || k === 'located' ? [40, 60, 40] : 25);
+    if (k === 'closed') say(`Room closed, gap of ${fmt(scan.closure)} ${scan.closure > 0.12 ? 'is large: consider Undo' : 'spread over the corners'}`, 4200); if (k === 'height') say(`Ceiling at ${fmt(scan.H)}`); if (k === 'refined') say('Same corner seen twice: position averaged'); if (k === 'located') { ses.T = scan.T; refresh(); say(`Position found, ${fmt(Math.abs(scan.gap))} off. The plan should cover the real walls`, 6000); }
+  };
+  const alt = () => {
+    if (naming) return; if (scan.step === 'height') scan.skipHeight(); else if (scan.step === 'openings') { if (scan.pending) scan.usual(); else if (scan.into) next(save()); else naming = true; }
+    else if (scan.step === 'corners') { if (scan.closable) { if (!scan.close(null)) say('These walls do not close a room yet'); else buzz(25); } else if (!scan.seq.length && ses.T) { const o = S.rays[S.rays.length - 1]?.o, g = o && known.find(g => inside(g.pts, ...toPlan([o[0], o[2]]))); if (!g) return say('Stand inside a room that is already on the plan'); scan.enter(g.id, g.pts.map(toAr), g.h); say(`Adding to ${g.name}`); } }
+  };
+  const toPlan = p => { const q = rot2(p, ses.T.rot); return [q[0] + ses.T.off[0], q[1] + ses.T.off[1]]; };
+  ui.name.innerHTML = `<p>Which room is it?</p><div>${NAMES.map(n => `<button data-name="${n}">${n}</button>`).join('')}</div>`; ui.types.innerHTML = [...Object.entries(TYPES), ...Object.entries(ITEMS)].map(([k, t]) => `<button data-v="${k}">${t.name}</button>`).join(''); ui.how.innerHTML = '<button data-v="corner">I see the corner</button><button data-v="wall">Only the wall</button>';
+  const off = listen([[ui.go, 'pointerdown', press(go)], [ui.undo, 'click', press(() => { if (naming) naming = false; else scan.undo(); buzz(15); })], [ui.alt, 'click', press(alt)], [$('#ar-exit'), 'click', () => S.session.end()],
+    [ui.types, 'click', e => { const b = e.target.closest('button'); if (b) { scan.type = b.dataset.v; scan.pending = null; b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); } }], [ui.how, 'click', e => { const b = e.target.closest('button'); if (b) { scan.how = b.dataset.v; scan.pending = null; } }], [ui.name, 'click', e => { const b = e.target.closest('button'); if (b) next(save(b.dataset.name)); }]]);
+  const frame = (f, now) => {
+    if (f) { if (f.floor !== null) scan.floorHit(f.floor, f.o[1]); aim = naming ? null : scan.aim(f.o, f.d); paint(f); } else aim = null; const s = scan.step, n = scan.seq.length, o = { undo: s !== 'floor', state: !aim ? 'off' : aim.ok === false || aim.sigma > 0.06 ? 'bad' : 'ok', no: aim?.ok === false, lost: S?.lost && now - S.lost > 400, told: note && now < note.until ? note.t : '' };
+    if (naming) Object.assign(o, { tip: 'Almost done', name: true, go: '' });
+    else if (s === 'floor') Object.assign(o, { tip: scan.floorReady ? 'Floor found' : 'Sweep the phone slowly over the floor', sub: scan.floorReady ? 'Aim at bare floor and confirm' : now - started > 12000 ? 'A lit, textured area works best. Avoid shiny tiles' : 'Keep moving sideways a little', go: 'Confirm floor' });
+    else if (s === 'locate') { const k = scan.fixes.length; Object.assign(o, { tip: `Aim at corner ${'AB'[k]} of the ${targets[k].name}`, sub: 'On the floor, or at the ceiling', go: `Mark corner ${'AB'[k]}`, map: true, live: aim ? `± ${fmt(aim.sigma)}` : '' }); if (mapAt !== k) { mapAt = k; ui.map.innerHTML = app.map(k); } }
+    else if (s === 'height') Object.assign(o, { tip: 'Tilt up to the top of the same corner', sub: 'The pole must reach the ceiling', go: 'Mark ceiling', alt: 'Skip', live: aim ? fmt(aim.h) : '' });
+    else if (s === 'corners') { const w = scan.how === 'wall', c = aim?.close, r = aim?.refine, far = aim?.sigma > 0.06;
+      Object.assign(o, { how: !scan.pending, tip: w ? (scan.pending ? 'Now a second point of the same wall' : n ? 'Aim at the foot of the next wall' : 'Aim at the foot of a first wall') : r ? 'Same corner, seen at the ceiling' : c ? 'Back at the first corner' : n ? 'Aim at the next corner along the wall' : 'Aim at a first corner', sub: far ? 'Too far to be precise: get closer' : w ? (scan.pending ? 'As far apart as you can' : 'Floor or ceiling edge, two points per wall') : r ? 'Mark it too: two views are more precise' : n >= 3 ? 'End by aiming at the first corner again' : n ? 'Floor or ceiling, both if you can' : 'Stand within 2 m of it', go: w ? (scan.pending ? 'Mark 2nd point' : 'Mark 1st point') : r ? 'Refine corner' : c ? 'Close room' : 'Mark corner', alt: scan.closable ? 'Close now' : !n && ses.T ? 'Add to a room' : '', live: aim ? `± ${fmt(aim.sigma)}${aim.up ? ', ceiling' : ''}` : '' }); }
+    else { const T = scan.def, nm = T.name.toLowerCase(), k = scan.openings.length + scan.items.length; Object.assign(o, { types: true, tip: scan.pending ? (scan.type === 'stairs' ? 'Now the opposite corner, at the top end' : 'Now its opposite corner') : scan.type === 'stairs' ? 'Aim at a corner of the first step' : `Aim at one corner of the ${nm}`, sub: scan.pending ? 'Or keep the usual size' : k ? `${k} marked. Scroll the list for heating and fans` : 'Scroll the list for heating, vents and fans', go: scan.pending ? 'Mark 2nd corner' : 'Mark 1st corner', alt: scan.pending ? 'Usual size' : 'Finish room' }); }
+    paintState(ui, o); for (const b of ui.types.children) b.classList.toggle('on', b.dataset.v === scan.type); for (const b of ui.how.children) b.classList.toggle('on', b.dataset.v === scan.how);
+  };
+  function paint({ o: cam, d, D }) {
+    const y = scan.floorY, C = scan.corners, n = C.length, H = scan.H, tags = [], sh = p => [p[0] + scan.off[0], p[1] + scan.off[1]]; if (aim?.kind === 'floor') D.ring([cam[0] + d[0], cam[2] + d[2]], aim.y, 0.3, YEL); if (y === null) { S?.label([]); return; }
+    for (const g of known) { if (g.id === scan.into) continue; const P = g.pts.map(toAr); P.forEach((p, i) => { const q = P[(i + 1) % P.length]; D.line(p, q, y, 0.02, al(BLUE, 0.8)); D.line(p, q, y + g.h, 0.015, al(BLUE, 0.5)); D.post(p, y, y + g.h, cam, al(BLUE, 0.45)); }); }
+    const closed = scan.step === 'openings', cur = aim?.kind === 'corner' && !aim.refine ? aim.p : null, wall = (a, b, c) => { D.line(a, b, y, 0.025, c); if (H !== null) { D.quad(a, b, y, y + H, al(c, 0.08)); D.line(a, b, y + H, 0.02, al(c, 0.8)); } const l = dist(a, b); if (l > 0.15) tags.push({ p: [(a[0] + b[0]) / 2, y + 0.05, (a[1] + b[1]) / 2], t: fmt(l), hot: c === YEL }); };
+    for (let i = 0; i < (closed ? n : n - 1); i++) wall(sh(C[i]), sh(C[(i + 1) % n]), WHITE); if (!closed) for (const e of scan.seq) if (e.k === 'W') { D.line(e.a, e.b, y, 0.03, WHITE); D.ring(e.a, y, 0.03, WHITE); D.ring(e.b, y, 0.03, WHITE); }
+    if (n && cur && scan.seq[scan.seq.length - 1].k === 'C') wall(C[n - 1], aim.close ? C[0] : cur, YEL); C.forEach((c, i) => { const p = sh(c); D.ring(p, y, i ? 0.035 : 0.06, i ? WHITE : YEL); if (H !== null) D.post(p, y, y + H, cam, al(WHITE, 0.7)); });
+    if (['corner', 'line', 'fix', 'area'].includes(aim?.kind)) { const p = aim.kind === 'area' ? sh(aim.p) : aim.p, c = aim.close || aim.refine || aim.kind === 'fix' ? BLUE : YEL; D.ring(p, aim.y, 0.09, c); D.ring(p, aim.y, 0.02, WHITE); D.post(p, y, y + (H ?? 2), cam, al(c, H === null ? 0.4 : 0.8)); if (aim.kind === 'line' && scan.pending) wall(scan.pending.p, p, YEL); if (aim.kind === 'area' && scan.pending) { const q = sh(scan.pending.p); D.line(q, p, aim.y, 0.02, YEL); D.ring(q, aim.y, 0.04, YEL); } }
+    if (scan.step === 'height') { const c = scan.hAt, h = aim ? Math.max(0.1, Math.min(6, aim.h)) : 2, k = aim?.ok ? YEL : RED; D.post(c, y, y + h, cam, k); D.ring(c, y + h, 0.1, k); } for (const p of scan.fixes) { D.ring(p, y, 0.08, BLUE); D.post(p, y, y + 2, cam, al(BLUE, 0.6)); }
+    if (closed) { const on = (i, s, h) => { const a = sh(C[i]), b = sh(C[(i + 1) % n]), l = dist(a, b); return [a[0] + (b[0] - a[0]) * s / l, y + h, a[1] + (b[1] - a[1]) * s / l]; }, rect = (i, s0, s1, y0, y1, c) => { const a = on(i, s0, 0), b = on(i, s1, 0), p = [a[0], a[2]], q = [b[0], b[2]]; D.quad(p, q, y + y0, y + y1, al(c, 0.35)); D.frame(p, q, y + y0, y + y1, c); };
+      for (const q of [...scan.openings, ...scan.items]) { const T = TYPES[q.type] || ITEMS[q.type]; if (q.i !== undefined) { const l = dist(C[q.i], C[(q.i + 1) % n]), z = q.sill ?? q.z, c = TYPES[q.type] ? BLUE : ORA; rect(q.i, q.s * l - q.w / 2, q.s * l + q.w / 2, z, z + q.h, c); tags.push({ p: on(q.i, q.s * l, z + q.h / 2), t: `${T.name} ${fmt(q.w)} × ${fmt(q.h)}` }); } else { const c = sh(q.c), f = [Math.cos(q.f), Math.sin(q.f)], u = [-f[1], f[0]], k = (a, b) => [c[0] + u[0] * a * q.w / 2 + f[0] * b * q.d / 2, c[1] + u[1] * a * q.w / 2 + f[1] * b * q.d / 2], P = [k(-1, -1), k(1, -1), k(1, 1), k(-1, 1)], z0 = T.on === 'ceil' ? (H ?? 2.5) - q.h - q.z : q.z, z1 = Math.min(z0 + q.h, H ?? 2.5); P.forEach((p, i) => { D.quad(p, P[(i + 1) % 4], y + z0, y + z1, al(ORA, 0.25)); D.line(p, P[(i + 1) % 4], y + z0, 0.015, ORA); D.line(p, P[(i + 1) % 4], y + z1, 0.015, ORA); }); tags.push({ p: [c[0], y + (z0 + z1) / 2, c[1]], t: T.name }); } }
+      if (aim?.kind === 'wall') { if (scan.pending) { const p = scan.pending; rect(p.i, Math.min(p.s, aim.s), Math.max(p.s, aim.s), scan.def.opening && scan.type !== 'window' ? 0 : Math.min(p.y, aim.y), Math.max(p.y, aim.y), YEL); } else { const c = on(aim.i, aim.s, 0), a = on(aim.i, 0, 0), b = on(aim.i, aim.L, 0); D.post([c[0], c[2]], y, y + (H ?? 2.5), cam, al(YEL, 0.6)); D.line([a[0], a[2]], [b[0], b[2]], y + aim.y, 0.01, al(YEL, 0.6)); } } }
+    S?.label(tags);
   }
-  function paint(cam) {
-    const D = draw.begin(), y = scan.floorY, C = scan.corners, n = C.length, H = scan.H, tags = [], off = scan.off, at = p => [p[0] + off[0], p[1] + off[1]];
-    for (const r of ses.done) r.corners.forEach((c, i) => D.line(c, r.corners[(i + 1) % r.corners.length], r.y, 0.02, al(WHITE, 0.45)));
-    const closed = scan.step === 'openings', cur = aim?.kind === 'corner' ? aim.p : null;
-    const wall = (a, b, c, solid) => { D.line(a, b, y, 0.025, c); if (H !== null) { D.quad(a, b, y, y + H, al(c, solid ? 0.1 : 0.06)); D.line(a, b, y + H, 0.02, al(c, 0.8)); } const l = dist(a, b); if (l > 0.15) tags.push({ p: [(a[0] + b[0]) / 2, y + Math.min(0.05, l), (a[1] + b[1]) / 2], t: fmt(l), hot: c === YEL }); };
-    for (let i = 0; i < (closed ? n : n - 1); i++) wall(at(C[i]), at(C[(i + 1) % n]), WHITE, true); if (n && cur) wall(C[n - 1], aim.close ? C[0] : cur, YEL);
-    C.forEach((c, i) => { const p = at(c); D.ring(p, y, i ? 0.035 : 0.06, i ? WHITE : YEL); if (H !== null) D.post(p, y, y + H, cam, al(WHITE, 0.7)); });
-    if (cur) { D.ring(cur, aim.y, 0.09, aim.close ? BLUE : YEL); D.ring(cur, aim.y, 0.02, WHITE); if (H !== null) D.post(cur, y, y + H, cam, al(YEL, 0.9)); else D.post(cur, y, y + 2, cam, al(YEL, 0.5)); }
-    if (aim?.kind === 'floor') D.ring([cam[0] + rays[rays.length - 1].d[0], cam[2] + rays[rays.length - 1].d[2]], aim.y, 0.3, YEL);
-    if (scan.step === 'height') { const c = C[n - 1], h = aim ? Math.max(0.1, Math.min(6, aim.h)) : 2; D.post(c, y, y + h, cam, aim?.ok ? YEL : RED); D.ring(c, y + h, 0.1, aim?.ok ? YEL : RED); }
-    if (closed) { const on = (i, s, h) => { const a = at(C[i]), b = at(C[(i + 1) % n]), l = dist(a, b); return [a[0] + (b[0] - a[0]) * s / l, y + h, a[1] + (b[1] - a[1]) * s / l]; }, rect = (i, s0, s1, y0, y1, c) => { const a = on(i, s0, 0), b = on(i, s1, 0); D.quad([a[0], a[2]], [b[0], b[2]], y + y0, y + y1, al(c, 0.35)); D.frame([a[0], a[2]], [b[0], b[2]], y + y0, y + y1, c); };
-      for (const q of scan.openings) { const l = dist(C[q.i], C[(q.i + 1) % n]); rect(q.i, q.s * l - q.w / 2, q.s * l + q.w / 2, q.sill, q.sill + q.h, BLUE); tags.push({ p: on(q.i, q.s * l, q.sill + q.h / 2), t: `${TYPES[q.type].name} ${fmt(q.w)} × ${fmt(q.h)}` }); }
-      if (aim?.kind === 'wall') { if (scan.pending) { const p = scan.pending; rect(p.i, Math.min(p.s, aim.s), Math.max(p.s, aim.s), scan.type === 'window' ? Math.min(p.y, aim.y) : 0, Math.max(p.y, aim.y), YEL); } else { D.post(on(aim.i, aim.s, 0).filter((_, k) => k !== 1), y, y + (H ?? 2.5), cam, al(YEL, 0.6)); const a = on(aim.i, 0, 0), b = on(aim.i, aim.L, 0); D.line([a[0], a[2]], [b[0], b[2]], y + aim.y, 0.01, al(YEL, 0.6)); } } }
-    draw.end(vp); label(tags);
-  }
-  function label(tags) { // lengths written over the image
-    const box = ui.labels; while (box.children.length < tags.length) box.append(document.createElement('span')); const W = innerWidth, Hh = innerHeight;
-    [...box.children].forEach((el, i) => { const g = tags[i]; if (!g) { show(el, false); return; } const p = g.p, w = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15], x = (vp[0] * p[0] + vp[4] * p[1] + vp[8] * p[2] + vp[12]) / w, y = (vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13]) / w, ok = w > 0 && Math.abs(x) < 0.95 && Math.abs(y) < 0.9; show(el, ok); if (ok) { text(el, g.t); el.className = g.hot ? 'hot' : ''; el.style.transform = `translate(${(x + 1) / 2 * W}px,${(1 - y) / 2 * Hh}px) translate(-50%,-50%)`; } });
-  }
-  function hud(now) {
-    const s = scan.step, n = scan.corners.length; let tip, sub = '', live = '', go = 'Mark', alt = '';
-    if (s === 'floor') { tip = scan.floorReady ? 'Floor found' : 'Sweep the phone slowly over the floor'; sub = scan.floorReady ? 'Aim at bare floor and confirm' : now - started > 12000 ? 'A lit, textured area works best. Avoid shiny tiles' : 'Keep moving sideways a little'; go = 'Confirm floor'; }
-    else if (s === 'height') { tip = 'Tilt up to the same corner, at the ceiling'; sub = 'The pole must reach the ceiling'; go = 'Mark ceiling'; alt = 'Skip'; live = aim ? fmt(aim.h) : ''; }
-    else if (s === 'corners') { tip = !n ? 'Aim at a first corner, on the floor' : aim?.close ? 'Back at the first corner' : 'Aim at the next corner along the wall'; sub = !n ? 'Stand within 2 m of it' : n < 3 ? (scan.H !== null ? 'Hidden corner? Aim at it on the ceiling' : '') : 'End by aiming at the first corner again'; go = aim?.close ? 'Close room' : 'Mark corner'; alt = n >= 3 ? 'Close now' : ''; if (aim) live = `± ${fmt(aim.sigma)}${aim.up ? ', on ceiling' : ''}`; if (aim?.sigma > 0.06) sub = 'Too far to be precise: get closer'; }
-    else { const nm = TYPES[scan.type].name.toLowerCase(); tip = scan.pending ? `Now its opposite corner` : `Aim at one corner of a ${nm}`; sub = scan.pending ? 'Diagonally across the opening' : scan.openings.length ? `${scan.openings.length} marked` : 'Or finish if there is nothing to add'; go = scan.pending ? 'Mark 2nd corner' : 'Mark 1st corner'; alt = 'Finish room'; }
-    const told = note && now < note.until; if (told) sub = note.t; ui.sub.classList.toggle('told', !!told); show(ui.warn, !!lost && now - lost > 400); text(ui.tip, tip); text(ui.sub, sub); text(ui.go, go); text(ui.alt, alt); show(ui.alt, !!alt && !naming); show(ui.types, s === 'openings' && !naming); show(ui.name, naming); show(ui.go, !naming); text(ui.live, live); show(ui.live, !!live && !naming); show(ui.dot, !naming); show(ui.undo, s !== 'floor');
-    const cls = !aim ? 'off' : aim.ok === false || aim.sigma > 0.06 ? 'bad' : 'ok'; if (ui.dot.className !== cls) ui.dot.className = cls; ui.go.classList.toggle('ready', !!aim && aim.ok !== false); for (const b of ui.types.children) b.classList.toggle('on', b.dataset.type === scan.type);
-  }
-  session.requestAnimationFrame(frame); return session;
+  S = await open($('#ar'), frame, () => { off(); let msg = null; if (!naming && !scan.into && scan.step === 'corners' && scan.closable) scan.close(null); if (scan.step === 'openings') msg = save('Room'); app.onEnd(msg, ses.count); });
+  // ARCore lost its place: rooms saved so far give it back
+  S.reset = () => { targets = app.targets?.(true) || null; scan = new Scan({ targets, lastH: targets?.h ?? scan.H }); ses.T = null; known = []; mapAt = -1; naming = false; if (!targets) ses.id = newId('s'); else ses.again = true; say(targets ? 'Position lost. Saved rooms are safe: find the floor, then two corners of the last room' : 'Position lost. Start this room again', 7000); };
+  return S.session;
+}
+
+// Precise measure: each end is aimed at from several places. opt: { label, ref, free, fmt, onDone(result), onEnd() }
+export async function startTape(opt) {
+  const { fmt } = opt, ui = els(), mm = v => `${v.toFixed(3)} m`; let t = new Tape({ ref: opt.ref }), aim = null, note = null, S = null; t.free = !!opt.free; const say = (m, ms = 3500) => { note = { t: m, until: performance.now() + ms }; };
+  const go = () => { const r = S.steady(); if (!r || S.lost) return buzz(60); if (t.step !== 'floor' && r.spread > 0.04) { buzz([30, 40, 30]); return say('Hold still a moment before pressing'); } const k = t.capture(t.aim(r.o, r.d)); if (!k) { buzz([30, 40, 30]); return say(t.step === 'floor' ? 'Keep sweeping the floor' : aim?.moved !== undefined && aim.moved <= 0.3 ? 'Take a step to the side first, then aim at the same point' : 'Aim at the foot of the wall, closer to you'); } buzz(25); };
+  const alt = () => { if (!t.result || t.marks.length % 2) return; if (t.stage === 'ref') { const k = t.next(); say(k === 'bad' ? 'More than 15% off the length you typed. Measure the object again' : `Camera scale corrected by ${((t.k - 1) * 100).toFixed(1)}%`, 5000); return; } opt.onDone(t.result, t); S.session.end(); };
+  const off = listen([[ui.go, 'pointerdown', press(go)], [ui.undo, 'click', press(() => { t.undo(); buzz(15); })], [ui.alt, 'click', press(alt)], [$('#ar-exit'), 'click', () => S.session.end()]]);
+  S = await open($('#ar'), (f, now) => {
+    if (f) { if (f.floor !== null) t.floorHit(f.floor, f.o[1]); aim = t.aim(f.o, f.d); const D = f.D, y = t.floorY, tags = []; if (aim?.kind === 'floor') D.ring([f.o[0] + f.d[0], f.o[2] + f.d[2]], aim.y, 0.3, YEL); if (y !== null) { if (aim?.p) D.ring([aim.p[0], aim.p[2]], y, 0.05, aim.ok ? YEL : RED); const r = t.result, A = r && [r.a[0], r.a[2]], B = r && [r.b[0], r.b[2]]; if (r) { D.line(A, B, r.a[1], 0.012, BLUE); D.ring(A, r.a[1], 0.04, BLUE); D.ring(B, r.b[1], 0.04, BLUE); tags.push({ p: [(A[0] + B[0]) / 2, (r.a[1] + r.b[1]) / 2 + 0.05, (A[1] + B[1]) / 2], t: mm(r.L), hot: true }); } } S?.label(tags); } else aim = null;
+    const n = t.marks.length, end = 'AB'[n % 2], p = t.passes, ref = t.stage === 'ref', what = ref ? 'known object' : opt.label, o = { undo: true, state: !aim ? 'off' : aim.ok === false ? 'bad' : 'ok', no: aim?.ok === false, lost: S?.lost && now - S.lost > 400, told: note && now < note.until ? note.t : '' };
+    if (t.step === 'floor') Object.assign(o, { undo: false, tip: t.floorReady ? 'Floor found' : 'Sweep the phone slowly over the floor', sub: t.floorReady ? 'Aim at bare floor and confirm' : 'Keep moving sideways a little', go: 'Confirm floor' });
+    else Object.assign(o, { tip: `${ref ? 'Known object' : 'Pass ' + (p + 1)}: aim at end ${end}`, sub: n < 2 ? `${end === 'A' ? 'One end' : 'The other end'} of the ${what}${t.free ? '' : ', on the floor'}` : p < 2 ? 'From another place, one step to the side' : 'Two passes are enough. More make it steadier', go: `Mark end ${end}`, alt: t.result && !(n % 2) && p >= (ref ? 1 : 2) ? (ref ? 'Next' : 'Save') : '', live: t.result ? `${mm(t.result.L)} ± ${fmt(t.result.sd)}` : '' }); paintState(ui, o);
+  }, () => { off(); opt.onEnd?.(); });
+  S.reset = () => { const k = t.k, kSd = t.kSd, st = t.stage; t = new Tape({ ref: st === 'ref' ? opt.ref : null }); t.free = !!opt.free; t.k = k; t.kSd = kSd; say('Position lost. Start this measure again', 5000); }; return S.session;
 }
 
 function mul(a, b) { const r = new Float32Array(16); for (let c = 0; c < 4; c++) for (let i = 0; i < 4; i++) r[c * 4 + i] = a[i] * b[c * 4] + a[4 + i] * b[c * 4 + 1] + a[8 + i] * b[c * 4 + 2] + a[12 + i] * b[c * 4 + 3]; return r; }
@@ -106,5 +119,5 @@ function painter(gl) {
     ring: (p, y, r, k) => { for (let i = 0; i < 28; i++) { const a = i / 28 * 6.2832, b = (i + 1) / 28 * 6.2832, q = r * 0.78; four([p[0] + Math.cos(a) * q, y, p[1] + Math.sin(a) * q], [p[0] + Math.cos(b) * q, y, p[1] + Math.sin(b) * q], [p[0] + Math.cos(b) * r, y, p[1] + Math.sin(b) * r], [p[0] + Math.cos(a) * r, y, p[1] + Math.sin(a) * r], k); } },
     frame: (a, b, y0, y1, k) => { const l = dist(a, b) || 1, u = [(b[0] - a[0]) / l * 0.02, (b[1] - a[1]) / l * 0.02], a2 = [a[0] + u[0], a[1] + u[1]], b2 = [b[0] - u[0], b[1] - u[1]]; D.quad(a, a2, y0, y1, k); D.quad(b2, b, y0, y1, k); D.quad(a, b, y0, y0 + 0.02, k); D.quad(a, b, y1 - 0.02, y1, k); }
   };
-  return { begin() { V = []; return D; }, end(m) { if (!V.length) return; gl.useProgram(pr); gl.uniformMatrix4fv(lm, false, m); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 28, 0); gl.enableVertexAttribArray(lc); gl.vertexAttribPointer(lc, 4, gl.FLOAT, false, 28, 12); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.drawArrays(gl.TRIANGLES, 0, V.length / 7); } };
+  return { ...D, begin() { V = []; }, end(m) { if (!V.length) return; gl.useProgram(pr); gl.uniformMatrix4fv(lm, false, m); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 28, 0); gl.enableVertexAttribArray(lc); gl.vertexAttribPointer(lc, 4, gl.FLOAT, false, 28, 12); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.drawArrays(gl.TRIANGLES, 0, V.length / 7); } };
 }

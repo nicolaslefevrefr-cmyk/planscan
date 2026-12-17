@@ -35,6 +35,9 @@
 <div id="veil" hidden></div>
 <aside id="menu" inert><header><h2>PlanScan</h2><button id="close-menu" class="x" aria-label="Close">×</button></header><div class="body"></div></aside>
 <dialog id="why"><h2 id="why-t"></h2><p id="why-m"></p><div class="row"><button id="why-r" class="b">Type a room size instead</button><button id="why-x" class="b pri">Close</button></div></dialog>
+<dialog id="start"><h2>Where do you scan?</h2><button id="start-plan" class="big"><b>Next to what is on the plan</b><span>Show two corners you can see, and the app finds its place. To go on with a scan, add a room, or add heating and fans.</span></button><button id="start-new" class="big"><b>Somewhere else</b><span>The new rooms are drawn apart. Join them later by a door.</span></button><div class="row"><button id="start-x" class="b">Cancel</button></div></dialog>
+<dialog id="cam"><h2>Measure with the camera</h2><p>You aim at both ends, then do it again one step to the side. A phone camera can be 1 or 2% off on every length. An object of known length removes most of that.</p><label class="f"><span>Known object on the floor, in view of the camera</span><select id="cam-ref"><option value="">None</option><option value="1.397">5 Letter sheets end to end, 139.7 cm</option><option value="1.485">5 A4 sheets end to end, 148.5 cm</option><option value="own">Another length</option></select></label><label id="cam-own" class="f" hidden><span>Its exact length, 1 m or more if possible</span><input id="cam-len" inputmode="decimal" placeholder="1.20"></label><label class="ck"><input id="cam-free" type="checkbox">The ends are not on the floor</label><p id="cam-err" class="warn" hidden>Type the length of the object, at least 30 cm.</p><div class="row"><button id="cam-x" class="b">Cancel</button><button id="cam-go" class="b pri">Start</button></div></dialog>
+<dialog id="notes"><h2>File ready for Thermhouse</h2><p>Open it there with the project menu. To know:</p><ul></ul><div class="row"><button id="notes-x" class="b pri">Got it</button></div></dialog>
 <div id="toast" role="status" hidden></div>
 <input id="file" type="file" accept=".json,application/json" hidden>
 <datalist id="names"></datalist>
@@ -44,7 +47,9 @@
   <div id="ar-warn" hidden>Position lost. Slow down and aim at a lit, textured area</div>
   <div id="ar-dot"><i></i></div><div id="ar-live" hidden></div>
   <div id="ar-name" hidden></div>
-  <div id="ar-types" hidden><button data-type="door">Door</button><button data-type="window">Window</button><button data-type="passage">Passage</button></div>
+  <div id="ar-map" hidden></div>
+  <div id="ar-how" class="seg2" hidden></div>
+  <div id="ar-types" class="seg2" hidden></div>
   <div id="ar-bar"><button id="ar-undo">Undo</button><button id="ar-go"></button><button id="ar-alt"></button></div>
 </div>
 <script type="module" src="js/main.js"></script>
