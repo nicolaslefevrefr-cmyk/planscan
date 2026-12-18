@@ -3,6 +3,8 @@ import * as M from './model.js';
 import { drawPlan, planSheet, fmt } from './plan2d.js';
 import { startScan, startTape, support, NAMES } from './ar.js';
 import { toFile } from './export.js';
+import { startView } from './view.js';
+import { demoResults, makeField } from './field.js';
 import { palette } from './icons.js';
 import { openHelp } from './help.js';
 const $ = s => document.querySelector(s), KEY = 'planscan.project';
@@ -129,6 +131,7 @@ function drawer() {
   const all = [...P.rooms.flatMap(r => r.measures.map(m => ({ m, n: r.name, err: G.R[r.id].err }))), ...P.measures.filter(m => room(m.a[0]) && room(m.b[0])).map(m => ({ m, n: `${room(m.a[0]).name} to ${room(m.b[0]).name}`, err: G.R[m.a[0]].err }))], A = G.rooms.reduce((s, g) => s + g.area, 0), sec = (t, ...c) => h('section', {}, h('h3', {}, t), c), len = (label, v, f) => field(label, text(v.toFixed(2), s => { const x = parse(s); if (x !== null) commit(() => f(x)); drawer(); }, { inputMode: 'decimal' }));
   $('#menu .body').replaceChildren(...[
     sec('Project', field('Name', text(P.name, v => commit(() => { P.name = v.trim() || 'My house'; }))), h('p', { className: 'facts' }, `${P.rooms.length} room${P.rooms.length === 1 ? '' : 's'}, ${A.toFixed(1)} m² inside`), row(btn('Open a file', () => $('#file').click()), btn('Save the plan (JSON)', () => P.rooms.length ? down(`${slug()}.json`, JSON.stringify(toFile(P), null, 1), 'application/json') : toast('Nothing to save yet.'), 'pri')), h('p', { className: 'hint' }, 'One file for everything: walls, openings, rooms and elements in metres. PlanScan reopens it, Thermhouse opens it too.'), row(btn('New project', () => { open(M.newProject()); toast('New project. Undo brings the previous one back.'); }), btn('Example', () => { open(M.example()); menu(false); }))),
+    sec('Simulation in augmented reality', h('p', { className: 'hint' }, 'Temperatures and air movements over the camera image, in the real rooms. You aim at two corners to lay the plan on the room. Until Thermhouse exports its results, try it with a made-up simulation.'), row(btn('Try with a demo simulation', () => arView(null), 'pri'), btn('Open results', () => $('#res-file').click())), row(btn('Save the demo results (JSON)', () => { const d = demo(); if (d) down(`${slug()}-demo-results.json`, JSON.stringify(d), 'application/json'); })), h('p', { className: 'hint' }, 'The demo file shows the results format, described in RESULTS.md.')),
     sec('How to scan', row(btn('Watch the short animations', () => { menu(false); help('corners'); }))),
     sec('Drawing', row(btn('Image (PNG)', () => png()), btn('Vector (SVG)', () => { const s = planSheet(G, level); s ? down(`${slug()}-plan.svg`, s.svg, 'image/svg+xml') : toast('This level is empty.'); })), h('p', { className: 'hint' }, 'The level on screen, to print or share.')),
     sec('Accuracy', all.length ? [h('p', { className: 'facts' }, `Scale correction: ${((G.S.all - 1) * 100).toFixed(1)}%`), h('ul', {}, all.map(({ m, n, err }) => { const e = err.find(q => q.m === m)?.e || 0; return h('li', {}, h('span', {}, n), h('b', {}, fmt(m.L)), h('small', { className: Math.abs(e) > 0.01 ? 'bad' : '' }, Math.abs(e) > 0.01 ? `plan off by ${fmt(Math.abs(e))}` : `${m.src === 'cam' ? `camera, ± ${fmt(m.sd)}` : 'tape'}, respected`)); }))] : h('p', { className: 'hint' }, 'No tape measure yet. Two long walls per scan, one in each direction, already remove most of the error.')),
@@ -142,6 +145,17 @@ const slug = () => P.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-
 function down(name, data, type) { const u = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type })), a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 20000); toast(`${name} saved in your downloads.`); }
 function png() { const s = planSheet(G, level); if (!s) return toast('This level is empty.'); const im = new Image(), q = Math.min(3, 6000 / Math.max(s.W, s.H)); im.onload = () => { const c = h('canvas', { width: s.W * q, height: s.H * q }); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); c.toBlob(b => down(`${slug()}-plan.png`, b), 'image/png'); }; im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s.svg); }
 $('#file').addEventListener('change', async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { open(M.load(JSON.parse(await f.text()))); menu(false); } catch (x) { toast(x instanceof SyntaxError ? 'This file is not valid JSON.' : x.message); } });
+
+// ---------------------------------------------------------------- simulation in AR
+const demo = () => { if (!P.rooms.length) { toast('Scan or draw a plan first.'); return null; } try { return demoResults(toFile(P)); } catch (e) { toast(e.message); return null; } };
+async function arView(results) {
+  if (!P.rooms.length) return toast('Scan or draw a plan first.');
+  arState = await support(); if (arState !== 'ok') return why(arState);
+  const R = results || demo(); if (!R) return; try { makeField(R); } catch (e) { return toast(e.message, 6000); }
+  menu(false); mode = 'select'; sel = null; sheet();
+  try { await startView({ plan: toFile(P), results: R, fmt, onEnd() { refresh(); draw(); } }); } catch (e) { failed(e); }
+}
+$('#res-file').addEventListener('change', async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const d = JSON.parse(await f.text()); makeField(d); arView(d); } catch (x) { toast(x instanceof SyntaxError ? 'This file is not valid JSON.' : x.message, 6000); } });
 
 // ---------------------------------------------------------------- scan
 const WHY = { https: ['Open PlanScan from a web address', 'This page is a file opened from the phone. Chrome only allows augmented reality on an https address. Put the file on GitHub Pages and open that address.'], browser: ['Use Chrome on Android', 'This browser has no augmented reality for web pages. Safari on iPhone does not offer it.'], device: ['Augmented reality is not available here', 'Use an Android phone that supports ARCore, with Google Play Services for AR installed.'], refused: ['Chrome refused the augmented reality session', 'Check three things, then try again: in the site settings (icon left of the address), allow Camera and Augmented reality; update Google Play Services for AR in the Play Store; close other tabs using AR.'], blocked: ['Augmented reality is blocked', 'Open PlanScan in its own Chrome tab, not inside another app or page.'] };

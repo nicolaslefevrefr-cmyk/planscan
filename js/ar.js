@@ -49,7 +49,7 @@ async function open(root, onFrame, onEnd, opt = {}) {
     // Tracking quality: speed of the phone, share of the screen ARCore recognises, corrections of its map
     if (Q.prev) { const dt = Math.max(0.005, (now - Q.prev.t) / 1000), a = Math.acos(Math.min(1, d[0] * Q.prev.d[0] + d[1] * Q.prev.d[1] + d[2] * Q.prev.d[2])) * 57.3 / dt, l = Math.hypot(o[0] - Q.prev.o[0], o[1] - Q.prev.o[1], o[2] - Q.prev.o[2]) / dt; Q.ang += (a - Q.ang) * 0.12; Q.lin += (l - Q.lin) * 0.12; } Q.prev = { t: now, o, d };
     S.quality = Q.ang > 70 || Q.lin > 0.9 ? { lv: 'fair', t: 'Moving fast: slow down' } : fan.length && Q.cov < 0.2 ? { lv: 'fair', t: 'Few surfaces recognised: look around slowly' } : now < Q.until ? { lv: 'good', t: `Drift corrected: ${Math.max(1, Math.round(Q.shown * 100))} cm` } : { lv: 'good', t: opt.scan && S.can === false ? 'Tracking good. No anchors on this phone' : 'Tracking good' };
-    gl.viewport(q.x, q.y, q.width, q.height); D.begin(); onFrame({ o, d, floor, D, seen, planes }, now); D.end(S.vp);
+    gl.viewport(q.x, q.y, q.width, q.height); D.begin(); onFrame({ o, d, floor, D, seen, planes, gl, P, vh: q.height }, now); D.end(S.vp);
   });
   // The hand moves when it presses: aim with the poses recorded just before
   S.steady = () => { const now = performance.now(), R = S.rays.filter(r => now - r.t > 60 && now - r.t < 420), use = R.length > 3 ? R : S.rays.slice(-3); if (!use.length) return null; const m = k => [0, 1, 2].map(i => median(use.map(r => r[k][i]))), d = m('d'), l = Math.hypot(...d); return { o: m('o'), d: d.map(v => v / l), spread: Math.max(...[0, 1, 2].map(i => Math.max(...use.map(r => r.d[i])) - Math.min(...use.map(r => r.d[i])))) }; };
@@ -86,9 +86,7 @@ export async function startScan(app) {
     if (ses.T && ses.refs.length >= 3) { const T = rigid(ses.refs.map(r => r.a), ses.refs.map(r => r.plan)); ses.T.rot = T.rot; ses.T.off = T.off; if (scan.into) { const g = known.find(k => k.id === scan.into); if (g && g.pts.length === scan.corners.length) scan.corners = g.pts.map(toAr); } } };
   // Walls seen by the fan of rays, or found by ARCore as planes, give suggested corners
   // Surfaces seen earlier follow the corrections of the map
-  const look = (f, now) => { if (S?.shift) walls.shift(...S.shift); for (const h of f.seen) if (Math.abs(h.n[1]) < 0.3) { let n = [h.n[0], h.n[2]]; if (n[0] * (f.o[0] - h.p[0]) + n[1] * (f.o[2] - h.p[2]) < 0) n = [-n[0], -n[1]]; walls.add(h.p[0], h.p[2], n[0], n[1], now); }
-    if (f.planes) walls.planes = f.planes.map(({ m, poly }) => { let n = [m[4], m[6]]; const l = Math.hypot(...n); n = [n[0] / l, n[1] / l]; if (n[0] * (f.o[0] - m[12]) + n[1] * (f.o[2] - m[14]) < 0) n = [-n[0], -n[1]]; const u = [-n[1], n[0]], s = poly.map(q => u[0] * (m[0] * q.x + m[8] * q.z + m[12]) + u[1] * (m[2] * q.x + m[10] * q.z + m[14])); return { n, d: n[0] * m[12] + n[1] * m[14], u, s0: Math.min(...s), s1: Math.max(...s), w: 30 }; });
-    if (now - wallsAt > 300) { wallsAt = now; walls.update(now); sugg = walls.corners; } };
+  const look = (f, now) => { feedWalls(walls, f, S); if (now - wallsAt > 300) { wallsAt = now; walls.update(now); sugg = walls.corners; } };
   const go = () => {
     if (naming || choosing || picked || help) return; const r = S.steady(); if (!r || S.lost) return buzz(60); if (scan.step !== 'floor' && r.spread > 0.06) { buzz([30, 40, 30]); return say('Hold still a moment before pressing'); }
     const a = aimAt(r.o, r.d), k = scan.capture(a), n = [30, 40, 30]; if (!k && scan.edit) { buzz(n); return say(a ? 'Take a step to the side first, then aim at the same corner' : 'Aim at the foot of the corner, or at its top'); } if (!k) { buzz(n); return say({ floor: 'Keep sweeping the floor', height: 'Aim straight above the point you just marked', corners: 'Aim at the foot of a wall, or at its top', openings: scan.pending ? (scan.pending.b ? 'Aim at the top, above the corner you just marked' : 'Aim at the opposite corner') : `Aim at ${list(scan.def.on.map(k => ({ wall: 'a wall', floor: 'the floor', ceil: 'the ceiling' })[k]))} of this room` }[scan.step]); }
@@ -178,6 +176,13 @@ export async function startTape(opt) {
   S.reset = () => { const k = t.k, kSd = t.kSd, st = t.stage; t = new Tape({ ref: st === 'ref' ? opt.ref : null }); t.free = !!opt.free; t.k = k; t.kSd = kSd; say('Position lost. Start this measure again', 5000); }; return S.session;
 }
 
+// Surfaces seen by the fan of rays, and planes found by ARCore, feed the wall finder. Surfaces seen earlier follow the corrections of the map
+export function feedWalls(walls, f, S) {
+  if (S?.shift) walls.shift(...S.shift);
+  for (const h of f.seen) if (Math.abs(h.n[1]) < 0.3) { let n = [h.n[0], h.n[2]]; if (n[0] * (f.o[0] - h.p[0]) + n[1] * (f.o[2] - h.p[2]) < 0) n = [-n[0], -n[1]]; walls.add(h.p[0], h.p[2], n[0], n[1], performance.now()); }
+  if (f.planes) walls.planes = f.planes.map(({ m, poly }) => { let n = [m[4], m[6]]; const l = Math.hypot(...n); n = [n[0] / l, n[1] / l]; if (n[0] * (f.o[0] - m[12]) + n[1] * (f.o[2] - m[14]) < 0) n = [-n[0], -n[1]]; const u = [-n[1], n[0]], s = poly.map(q => u[0] * (m[0] * q.x + m[8] * q.z + m[12]) + u[1] * (m[2] * q.x + m[10] * q.z + m[14])); return { n, d: n[0] * m[12] + n[1] * m[14], u, s0: Math.min(...s), s1: Math.max(...s), w: 30 }; });
+}
+export { open, els, paintState, listen, press, buzz, mul };
 function mul(a, b) { const r = new Float32Array(16); for (let c = 0; c < 4; c++) for (let i = 0; i < 4; i++) r[c * 4 + i] = a[i] * b[c * 4] + a[4 + i] * b[c * 4 + 1] + a[8 + i] * b[c * 4 + 2] + a[12 + i] * b[c * 4 + 3]; return r; }
 // Minimal painter: coloured triangles in world space
 function painter(gl) {

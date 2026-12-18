@@ -40,10 +40,11 @@
 <dialog id="palette"><h2>What do you add?</h2><div id="pal"></div><div class="row"><button id="palette-x" class="b">Cancel</button></div></dialog>
 <div id="toast" role="status" hidden></div>
 <input id="file" type="file" accept=".json,application/json" hidden>
+<input id="res-file" type="file" accept=".json,application/json" hidden>
 <datalist id="names"></datalist>
 <div id="ar">
   <div id="ar-labels"></div>
-  <div id="ar-top"><div><p id="ar-tip"></p><p id="ar-sub"></p><p id="ar-qual" hidden></p></div><button id="ar-exit">Exit</button></div>
+  <div id="ar-top"><div><p id="ar-tip"></p><p id="ar-sub"></p><p id="ar-qual" hidden></p><div id="ar-legend" hidden><i></i><span></span><span></span><span></span></div></div><button id="ar-exit">Exit</button></div>
   <div id="ar-warn" hidden>Position lost. Slow down and aim at a lit, textured area</div>
   <div id="ar-dot"><i></i></div><div id="ar-live" hidden></div>
   <div id="ar-name" hidden></div>
@@ -52,6 +53,8 @@
   <div id="ar-how" class="seg2" hidden></div>
   <button id="ar-type" hidden></button>
   <div id="ar-add" hidden></div>
+  <div id="ar-map" hidden><canvas></canvas><button type="button">Level</button></div>
+  <div id="ar-vis" hidden><div class="chips"><button data-k="slice">Slice</button><button data-k="wall">Vertical</button><button data-k="cloud">Hot &amp; cold</button><button data-k="flow">Air</button><button data-k="all">All rooms</button></div><label class="rng"><span>Slice height <b></b></span><input type="range" min="0.05" max="2.5" step="0.05"></label></div>
   <div id="ar-bar"><button id="ar-undo">Undo</button><button id="ar-go"></button><button id="ar-alt"></button></div>
 </div>
 <script type="module" src="js/main.js"></script>
