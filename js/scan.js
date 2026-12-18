@@ -12,11 +12,14 @@ export function crossing([a1, a2, b1, b2]) {
   const s = crs(sub(b1, a1), v) / D, p = [a1[0] + u[0] * s, a1[1] + u[1] * s]; return dist(p, a1) > 12 || dist(p, b1) > 12 ? null : p;
 }
 
+const fresh = p => ({ p, pts: [{ p, up: false, w: 1 }] });
+
 export class Scan {
   constructor({ floorY = null, lastH = null, T = null } = {}) { Object.assign(this, { step: floorY === null ? 'floor' : 'corners', floorY, lastH, H: null, seq: [], corners: [], openings: [], items: [], pending: null, type: 'door', how: 'corner', closure: null, off: [0, 0], floors: [], T, into: null, edit: null, redo: null }); }
   get ceilY() { return this.H === null ? null : this.floorY + this.H; }
   get def() { return TYPES[this.type] ? { on: ['wall'], ...TYPES[this.type], opening: true } : ITEMS[this.type]; }
-  floorHit(y, camY) { if (this.step !== 'floor') return; const d = camY - y; if (d < 0.5 || d > 2.4) return; this.floors.push(y); if (this.floors.length > 45) this.floors.shift(); }
+  // Recent heights only: the phone may have gone up the stairs since
+  floorHit(y, camY, t = 0) { if (this.step !== 'floor') return; const d = camY - y; if (d < 0.5 || d > 2.4) return; this.floors.push({ y, t }); this.floors = this.floors.filter(f => t - f.t < 1500).slice(-45); }
   get floorReady() { return this.floors.length >= 20; }
   get closable() { return this.seq.length >= 3 && Math.abs(area(this.seq.map(e => e.p))) > 0.3; }
   update() { this.corners = this.seq.map(e => e.p); }
@@ -27,7 +30,7 @@ export class Scan {
   }
   aim(o, d) {
     if (this.edit) return this.editAim(o, d);
-    if (this.step === 'floor') return this.floorReady ? { kind: 'floor', y: median(this.floors) } : null;
+    if (this.step === 'floor') return this.floorReady ? { kind: 'floor', y: median(this.floors.slice(-20).map(f => f.y)) } : null;
     if (this.step === 'height') { // closest point of the vertical line above the first corner
       const c = this.hAt, rx = c[0] - o[0], rz = c[1] - o[2], h2 = d[0] * d[0] + d[2] * d[2]; if (h2 < 1e-4) return null; const t = (rx * d[0] + rz * d[2]) / h2; if (t <= 0) return null;
       const miss = Math.hypot(o[0] + d[0] * t - c[0], o[2] + d[2] * t - c[1]), h = o[1] + d[1] * t - this.floorY; return { kind: 'height', h, miss, ok: miss < 0.35 && h > 1.6 && h < 6, sigma: ANG * t * Math.hypot(...d) };
@@ -98,7 +101,12 @@ export class Scan {
   // Doors and elements on the walls keep their place in the room
   reshape(fn) { const C = this.corners, put = []; for (const q of [...this.openings, ...this.items]) if (q.i !== undefined) { const a = C[q.i], b = C[(q.i + 1) % C.length]; put.push([q, [a[0] + (b[0] - a[0]) * q.s, a[1] + (b[1] - a[1]) * q.s]]); } fn();
     const N = this.corners, n = N.length; for (const [q, p] of put) { let best = null; for (let i = 0; i < n; i++) { const a = N[i], v = sub(N[(i + 1) % n], a), s = Math.min(1, Math.max(0, dot(sub(p, a), v) / dot(v, v))), e = dist(p, [a[0] + v[0] * s, a[1] + v[1] * s]); if (!best || e < best.e - 0.02) best = { i, s, e }; } q.i = best.i; q.s = best.s; } }
-  moveCorner(i, p) { const n = this.seq.length; if (this.step === 'openings') { const c = sub(p, this.off); this.reshape(() => { this.corners = this.corners.map((q, k) => k === i ? c : q); }); this.seq[i] = { ...this.seq[i], p: [c[0] + this.off[0] * i / n, c[1] + this.off[1] * i / n] }; } else { this.seq[i] = { ...this.seq[i], p }; this.update(); } }
+  // Marks follow ARCore when it corrects its map (their points are moved by the anchors): rebuild what depends on them
+  sync() {
+    for (const e of this.seq) { if (e.hidden) { const p = crossing(e.hidden); if (p) e.p = p; } else if (e.pts.length > 1) { let w = 0, x = 0, z = 0; for (const q of e.pts) { w += q.w; x += q.p[0] * q.w; z += q.p[1] * q.w; } e.p = [x / w, z / w]; } else e.p = e.pts[0].p; }
+    if (this.into) return; const n = this.seq.length; if (this.step === 'openings') this.corners = this.seq.map((e, i) => [e.p[0] - this.off[0] * i / n, e.p[1] - this.off[1] * i / n]); else this.update();
+  }
+  moveCorner(i, p) { const n = this.seq.length; if (this.step === 'openings') { const c = sub(p, this.off); this.reshape(() => { this.corners = this.corners.map((q, k) => k === i ? c : q); }); this.seq[i] = fresh([c[0] + this.off[0] * i / n, c[1] + this.off[1] * i / n]); } else { this.seq[i] = fresh(p); this.update(); } }
   canDelete(i) { return this.step === 'corners' || (this.step === 'openings' && this.corners.length > 3); }
   deleteCorner(i) { if (!this.canDelete(i)) return false; this.seq.splice(i, 1); if (this.step === 'openings') this.reshape(() => { this.corners = this.corners.filter((_, k) => k !== i); }); else { this.update(); if (!this.seq.length) this.H = null; } return true; }
   // Draw an opening or an element again: the old one comes back if the person gives up
@@ -137,8 +145,8 @@ function inv3(m) { const [a, b, c] = m, D = a[0] * (b[1] * c[2] - b[2] * c[1]) -
 export class Tape {
   // ref: known length of an object measured first to correct the scale, or null
   constructor({ ref = null } = {}) { Object.assign(this, { step: 'floor', floorY: null, floors: [], ref, free: false, marks: [], result: null, k: 1, kSd: 0.01 }); this.stage = ref ? 'ref' : 'main'; }
-  floorHit(y, c) { Scan.prototype.floorHit.call(this, y, c); } get floorReady() { return this.floors.length >= 20; }
-  aim(o, d) { if (this.step === 'floor') return this.floorReady ? { kind: 'floor', y: median(this.floors) } : null; const r = { kind: 'ray', o, d, ok: true }, t = (this.floorY - o[1]) / d[1]; if (!this.free) { if (!(t > 0) || t > 12) return { ...r, ok: false }; r.p = [o[0] + d[0] * t, this.floorY, o[2] + d[2] * t]; r.far = t; }
+  floorHit(y, c, t) { Scan.prototype.floorHit.call(this, y, c, t); } get floorReady() { return this.floors.length >= 20; }
+  aim(o, d) { if (this.step === 'floor') return this.floorReady ? { kind: 'floor', y: median(this.floors.slice(-20).map(f => f.y)) } : null; const r = { kind: 'ray', o, d, ok: true }, t = (this.floorY - o[1]) / d[1]; if (!this.free) { if (!(t > 0) || t > 12) return { ...r, ok: false }; r.p = [o[0] + d[0] * t, this.floorY, o[2] + d[2] * t]; r.far = t; }
     const prev = this.marks.filter((_, i) => i % 2 === this.marks.length % 2); if (prev.length) { const q = prev[prev.length - 1]; r.moved = Math.hypot(o[0] - q.o[0], o[2] - q.o[2]); r.ok = r.moved > 0.3; } return r; }
   capture(a) { if (!a || a.ok === false) return null; if (a.kind === 'floor') { this.floorY = a.y; this.step = 'ends'; return 'floor'; } this.marks.push({ o: a.o, d: a.d }); this.result = this.solve(); return this.marks.length % 2 ? 'endA' : 'endB'; }
   get passes() { return this.marks.length >> 1; }
