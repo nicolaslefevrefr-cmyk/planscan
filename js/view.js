@@ -168,7 +168,7 @@ export async function startView(opt) {
   const back = () => { if (step === 'show') { step = 'align'; return buzz(15); } const m = marks.pop(); if (m) { S.drop(m.a); sel = m.i; solve(); buzz(15); } };
   const onRange = () => { sliceH = +X.rng.value; paintVis(); };
   X.lv.textContent = level().name; paintVis();
-  const off = listen([[ui.go, 'pointerdown', press(go)], [ui.undo, 'click', press(back)], [ui.alt, 'click', press(alt)], [$('#ar-exit'), 'click', () => S.session.end()], [X.cv, 'pointerdown', mapTap], [X.lv, 'click', nextLevel], [X.vis, 'click', visTap], [X.rng, 'input', onRange]]);
+  const off = listen([[ui.go, 'pointerdown', press(go)], [ui.undo, 'click', press(back)], [ui.alt, 'click', press(alt)], [$('#ar-exit'), 'click', () => S.quit()], [X.cv, 'pointerdown', mapTap], [X.lv, 'click', nextLevel], [X.vis, 'click', visTap], [X.rng, 'input', onRange]]);
   S = await open($('#ar'), frame, () => { off(); X.map.hidden = X.vis.hidden = X.leg.hidden = true; ui.undo.textContent = 'Undo'; opt.onEnd?.(); }, { scan: true });
   S.reset = () => { marks = []; T = null; fit = null; floorY = null; fl.length = 0; walls.clear(); sugg = []; step = 'floor'; room = null; say('Position lost. Find the floor again, then the corners', 6000); };
   window.__view = { select: i => { sel = i; }, get step() { return step; }, get T() { return T; }, get fit() { return fit; }, get room() { return room; }, get marks() { return marks; }, corners, L, get probe() { return S?.probe; }, field };
